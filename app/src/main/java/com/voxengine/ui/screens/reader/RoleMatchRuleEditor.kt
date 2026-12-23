@@ -1,5 +1,12 @@
 package com.voxengine.ui.screens.reader
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.unit.dp
+import com.voxengine.reader.RoleProfileJson
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,18 +24,46 @@ internal fun RoleMatchRuleEditor(
     onExport: () -> Unit
 ) {
     var editing by remember { mutableStateOf<Int?>(null) }
-    Text("角色匹配规则（按顺序优先匹配）", style = MaterialTheme.typography.bodyMedium)
-    Text("规则未命中时沿用默认识别。可将别名、动作或说话习惯匹配到已配置角色。", style = MaterialTheme.typography.bodySmall)
-    profile.matchRules.forEachIndexed { index, rule ->
-        Row {
-            TextButton(onClick = { editing = index }, modifier = Modifier.weight(1f)) {
-                Text("${index + 1}. ${rule.character} · ${if (rule.afterDialogue) "对话后" else "对话前"}：${rule.pattern}")
-            }
-            Switch(rule.enabled, { enabled -> onRulesChange(profile.matchRules.mapIndexed { i, r -> if (i == index) r.copy(enabled = enabled) else r }) })
-            TextButton(onClick = { onRulesChange(profile.matchRules.filterIndexed { i, _ -> i != index }) }) { Text("删除") }
-        }
+    var expanded by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    TextButton(onClick = { expanded = !expanded }) {
+        Text("角色匹配规则（${profile.matchRules.size}） · ${if (expanded) "收起" else "展开"}")
     }
-    OutlinedButton(onClick = { editing = profile.matchRules.size }, enabled = profile.characters.isNotEmpty()) { Text("添加匹配规则") }
+    if (expanded) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("搜索角色或正则（按原顺序匹配）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        val matches = remember(profile.matchRules, query) {
+            profile.matchRules.withIndex().filter { (_, rule) ->
+                rule.character.contains(query, true) || rule.pattern.contains(query, true)
+            }
+        }
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+            items(matches, key = { it.index }) { (index, rule) ->
+                Row {
+                    TextButton(onClick = { editing = index }, modifier = Modifier.weight(1f)) {
+                        Text("${index + 1}. ${rule.character} · ${if (rule.afterDialogue) "对话后" else "对话前"}")
+                    }
+                    Switch(rule.enabled, { enabled ->
+                        onRulesChange(profile.matchRules.toMutableList().apply {
+                            set(index, rule.copy(enabled = enabled))
+                        })
+                    })
+                    TextButton(onClick = {
+                        onRulesChange(profile.matchRules.toMutableList().apply { removeAt(index) })
+                    }) { Text("删除") }
+                }
+            }
+        }
+        OutlinedButton(
+            onClick = { editing = profile.matchRules.size },
+            enabled = profile.characters.isNotEmpty() && profile.matchRules.size < RoleProfileJson.MAX_RULES
+        ) { Text("添加匹配规则") }
+    }
     Row {
         TextButton(onClick = onImport) { Text("导入角色与规则") }
         TextButton(onClick = onExport) { Text("导出角色与规则") }
@@ -47,7 +82,7 @@ internal fun RoleMatchRuleEditor(
             onDismissRequest = { editing = null },
             title = { Text("编辑匹配规则") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     OutlinedTextField(character, { character = it }, label = { Text("目标角色名") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(pattern, { pattern = it }, label = { Text("正则表达式") }, placeholder = { Text("例如：(小张|张公子).*笑道") }, modifier = Modifier.fillMaxWidth())
                     Row {

@@ -49,7 +49,7 @@ internal fun ReaderSettingsPanel(
     onNarrationStyleChange: (String) -> Unit,
     onDialogueVoiceChange: (VoiceInfo?) -> Unit,
     onDialogueStyleChange: (String) -> Unit,
-    onCharacterSave: (String, String, String) -> Unit,
+    onCharacterSave: (String, String, String, String) -> Unit,
     onCharacterRemove: (String) -> Unit,
     onRulesChange: (List<com.voxengine.reader.RoleMatchRule>) -> Unit,
     onRoleImport: () -> Unit,

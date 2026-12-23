@@ -281,7 +281,7 @@ fun ReaderScreen(
                         onNarrationStyleChange = { viewModel.setNarrationStyle(it) },
                         onDialogueVoiceChange = { viewModel.setDialogueVoice(it) },
                         onDialogueStyleChange = { viewModel.setDialogueStyle(it) },
-                        onCharacterSave = { name, voice, style -> viewModel.saveCharacterVoice(name, voice, style) },
+                        onCharacterSave = viewModel::saveCharacterVoice,
                         onCharacterRemove = { name -> viewModel.removeCharacterVoice(name) },
                         onRulesChange = viewModel::setMatchRules,
                         onRoleImport = { roleImportLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
