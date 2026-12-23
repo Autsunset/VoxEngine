@@ -1,10 +1,15 @@
 package com.voxengine.ui.screens.reader
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -80,13 +85,18 @@ internal fun RoleVoicePicker(
 internal fun CharacterVoiceEditor(
     roleProfile: RoleProfile,
     voices: List<VoiceInfo>,
-    onSave: (name: String, voice: String, style: String) -> Unit,
+    onSave: (name: String, voice: String, style: String, aliases: String) -> Unit,
     onRemove: (String) -> Unit
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Pair<String, RoleVoiceStyle>?>(null) }
 
-    Text("角色音色（按说话人）", style = MaterialTheme.typography.bodyMedium)
+    var expanded by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    TextButton(onClick = { expanded = !expanded }) {
+        Text("角色音色（${roleProfile.characters.size}） · ${if (expanded) "收起" else "展开"}")
+    }
+    if (!expanded) return
     if (roleProfile.characters.isEmpty()) {
         Text(
             "尚未配置角色音色。对话中识别到这些名字时改用对应音色与风格；未命中的对话仍用对话音色。",
@@ -94,26 +104,36 @@ internal fun CharacterVoiceEditor(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     } else {
-        roleProfile.characters.forEach { (name, vs) ->
-            val voiceName = voices.firstOrNull { it.id == vs.voice || it.name == vs.voice }?.name
-                ?: vs.voice ?: "默认"
-            val desc = buildString {
-                append("音色：$voiceName")
-                vs.style?.takeIf { it.isNotBlank() }?.let { append(" · 风格：$it") }
+        OutlinedTextField(query, { query = it }, label = { Text("搜索角色、别名或音色") }, singleLine = true)
+        val matches = remember(roleProfile.characters, voices, query) {
+            roleProfile.characters.entries.filter { (name, style) ->
+                name.contains(query, true) || style.aliases.orEmpty().contains(query, true) ||
+                    style.voice.orEmpty().contains(query, true) ||
+                    voices.any { it.id == style.voice && it.name.contains(query, true) }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(name, style = MaterialTheme.typography.bodyMedium)
-                    Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+            items(matches, key = { it.key }) { (name, vs) ->
+                val voiceName = voices.firstOrNull { it.id == vs.voice || it.name == vs.voice }?.name
+                    ?: vs.voice ?: "默认"
+                val desc = buildString {
+                    append("音色：$voiceName")
+                    vs.style?.takeIf { it.isNotBlank() }?.let { append(" · 风格：$it") }
                 }
-                IconButton(onClick = { editing = name to vs }) {
-                    Icon(Icons.Default.Edit, contentDescription = "编辑角色")
-                }
-                IconButton(onClick = { onRemove(name) }) {
-                    Icon(Icons.Default.Delete, contentDescription = "删除角色")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(name, style = MaterialTheme.typography.bodyMedium)
+                        Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = { editing = name to vs }) {
+                        Icon(Icons.Default.Edit, contentDescription = "编辑角色")
+                    }
+                    IconButton(onClick = { onRemove(name) }) {
+                        Icon(Icons.Default.Delete, contentDescription = "删除角色")
+                    }
                 }
             }
         }
@@ -128,8 +148,9 @@ internal fun CharacterVoiceEditor(
             initialName = "",
             initialVoice = null,
             initialStyle = "",
+            initialAliases = "",
             voices = voices,
-            onConfirm = { name, voice, style -> onSave(name, voice, style); showAddDialog = false },
+            onConfirm = { name, voice, style, aliases -> onSave(name, voice, style, aliases); showAddDialog = false },
             onDismiss = { showAddDialog = false }
         )
     }
@@ -139,8 +160,9 @@ internal fun CharacterVoiceEditor(
             initialName = name,
             initialVoice = vs.voice,
             initialStyle = vs.style ?: "",
+            initialAliases = vs.aliases.orEmpty(),
             voices = voices,
-            onConfirm = { _, voice, style -> onSave(name, voice, style); editing = null },
+            onConfirm = { _, voice, style, aliases -> onSave(name, voice, style, aliases); editing = null },
             onDismiss = { editing = null }
         )
     }
@@ -153,8 +175,9 @@ internal fun CharacterVoiceDialog(
     initialName: String,
     initialVoice: String?,
     initialStyle: String,
+    initialAliases: String,
     voices: List<VoiceInfo>,
-    onConfirm: (name: String, voice: String, style: String) -> Unit,
+    onConfirm: (name: String, voice: String, style: String, aliases: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val adding = initialName.isBlank()
@@ -162,12 +185,13 @@ internal fun CharacterVoiceDialog(
     var selectedVoice by remember {
         mutableStateOf(voices.firstOrNull { it.id == initialVoice || it.name == initialVoice })
     }
+    var aliases by remember { mutableStateOf(initialAliases) }
     var style by remember { mutableStateOf(initialStyle) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -176,6 +200,12 @@ internal fun CharacterVoiceDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = aliases,
+                    onValueChange = { aliases = it },
+                    label = { Text("别名（用逗号分隔）") },
+                    modifier = Modifier.fillMaxWidth()
+                )
                 RoleVoicePicker(
                     label = "音色",
                     selectedName = selectedVoice?.name ?: "请选择音色",
@@ -201,7 +231,7 @@ internal fun CharacterVoiceDialog(
         confirmButton = {
             TextButton(
                 enabled = name.isNotBlank() && selectedVoice != null,
-                onClick = { onConfirm(name.trim(), selectedVoice!!.id, style) }
+                onClick = { onConfirm(name.trim(), selectedVoice!!.id, style, aliases) }
             ) { Text(if (adding) "添加" else "保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }

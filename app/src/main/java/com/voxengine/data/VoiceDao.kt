@@ -72,8 +72,8 @@ interface VoiceDao {
     @Query("SELECT name, type FROM voices WHERE engineId = :engineId AND name IN (:names)")
     suspend fun getVoiceTypesByEngineAndNames(engineId: String, names: List<String>): List<VoiceTypeItem>
 
-    @Query("SELECT EXISTS(SELECT 1 FROM voices WHERE engineId = :engineId AND name = :name LIMIT 1)")
-    suspend fun existsByEngineAndName(engineId: String, name: String): Boolean
+    @Query("SELECT id FROM voices WHERE engineId = :engineId AND name = :name LIMIT 1")
+    suspend fun findId(engineId: String, name: String): Long?
 
     @Insert
     suspend fun insert(voice: VoiceEntity): Long

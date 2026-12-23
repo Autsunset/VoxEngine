@@ -22,6 +22,10 @@ data class MiMoClientConfig(
     val userAgent: String
 )
 
+data class BookVoices(val ids: Set<Long>, val assigned: Set<String>) {
+    fun contains(voice: VoiceListItem) = voice.id in ids || voice.name in assigned
+}
+
 class SettingsRepository(private val context: Context) {
 
     val baseUrl: Flow<String> = context.dataStore.data.map { it[KEY_BASE_URL] ?: "https://api.xiaomimimo.com" }
@@ -77,6 +81,31 @@ class SettingsRepository(private val context: Context) {
             updated[bookUri] = json
             it[KEY_READER_ROLE_PROFILES_JSON] = serializeStringMap(updated)
         }
+    }
+
+    // Store extra memberships separately from voices so exports never include local book URIs.
+    fun bookVoices(bookUri: String): Flow<BookVoices> = context.dataStore.data.map { prefs ->
+        prefs[stringPreferencesKey("bookVoices:$bookUri")] to prefs[KEY_READER_ROLE_PROFILES_JSON]
+    }.distinctUntilChanged().map { (members, profiles) ->
+        val ids = members.orEmpty().split(',').mapNotNull(String::toLongOrNull).toSet()
+        val json = parseStringMap(profiles.orEmpty())[bookUri]
+        val profile = com.voxengine.reader.RoleProfileJson.parse(json)
+        val assigned = (profile.characters.values + profile.narration + profile.dialogue)
+            .mapNotNull { it.voice }.toSet()
+        BookVoices(ids, assigned)
+    }
+
+    suspend fun setBookVoices(bookUri: String, ids: Set<Long>, include: Boolean) {
+        val key = stringPreferencesKey("bookVoices:$bookUri")
+        context.dataStore.edit { prefs ->
+            val existing = prefs[key].orEmpty().split(',').mapNotNull(String::toLongOrNull).toSet()
+            val updated = if (include) existing + ids else existing - ids
+            if (updated.isEmpty()) prefs.remove(key) else prefs[key] = updated.joinToString(",")
+        }
+    }
+
+    suspend fun removeBookVoices(bookUri: String) {
+        context.dataStore.edit { it.remove(stringPreferencesKey("bookVoices:$bookUri")) }
     }
 
     suspend fun getMiMoClientConfig(): MiMoClientConfig {

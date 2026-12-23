@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -83,7 +84,19 @@ fun VoiceManageScreen() {
     val scope = rememberCoroutineScope()
     val viewModel: VoiceManageViewModel = viewModel()
     val currentEngineId by viewModel.currentEngineId.collectAsState()
-    val voices by viewModel.voices.collectAsState()
+    val allCustom by viewModel.voices.collectAsState()
+    val books by viewModel.books.collectAsState()
+    var bookUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var chooseBook by remember { mutableStateOf(false) }
+    var manageGroup by rememberSaveable(bookUri) { mutableStateOf(false) }
+    val selected = bookUri
+    val membership = if (selected == null) null else androidx.compose.runtime.key(selected) {
+        remember(selected) { viewModel.bookVoices(selected) }.collectAsState(initial = null).value
+    }
+    val groupedVoices = allCustom.filter {
+        membership?.contains(it) == true
+    }
+    val voices = if (selected == null || manageGroup) allCustom else groupedVoices
     val presetVoices by viewModel.presetVoices.collectAsState()
     val supportsClone by viewModel.supportsClone.collectAsState()
     val supportsDesign by viewModel.supportsDesign.collectAsState()
@@ -102,12 +115,18 @@ fun VoiceManageScreen() {
     ) { uri ->
         uri?.let {
             scope.launch {
-                val allVoices = viewModel.voicesForExport()
-                val json = Gson().toJson(allVoices)
-                context.contentResolver.openOutputStream(it)?.use { os ->
-                    os.write(json.toByteArray())
+                try {
+                    val ids = if (selected == null) null else groupedVoices.map { voice -> voice.id }
+                    val exported = viewModel.voicesForExport(ids)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(it)?.bufferedWriter()?.use { out ->
+                            Gson().toJson(exported, out)
+                        } ?: error("无法写入文件")
+                    }
+                    Toast.makeText(context, "已导出 ${exported.size} 个音色", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "导出失败：${e.message}", Toast.LENGTH_SHORT).show()
                 }
-                Toast.makeText(context, "已导出 ${allVoices.size} 个音色", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -119,10 +138,13 @@ fun VoiceManageScreen() {
         uri?.let {
             scope.launch {
                 try {
-                    val json = context.contentResolver.openInputStream(it)?.bufferedReader()?.readText()
-                    val type = object : TypeToken<List<VoiceEntity>>() {}.type
-                    val parsed: List<VoiceEntity> = Gson().fromJson(json, type)
-                    val count = viewModel.importVoices(parsed)
+                    val parsed = withContext(Dispatchers.IO) {
+                        val type = object : TypeToken<List<VoiceEntity>>() {}.type
+                        context.contentResolver.openInputStream(it)?.bufferedReader()?.use { reader ->
+                            Gson().fromJson<List<VoiceEntity>>(reader, type)
+                        } ?: error("无法读取音色文件")
+                    }
+                    val count = viewModel.importVoices(parsed, selected)
                     Toast.makeText(context, "导入完成，新增 $count 个音色", Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
                     Toast.makeText(context, "导入失败: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -131,6 +153,23 @@ fun VoiceManageScreen() {
         }
     }
 
+    if (chooseBook) {
+        AlertDialog(
+            onDismissRequest = { chooseBook = false },
+            title = { Text("按书筛选音色") },
+            text = {
+                LazyColumn {
+                    item {
+                        TextButton(onClick = { bookUri = null; chooseBook = false }) { Text("全部音色") }
+                    }
+                    items(books, key = { it.uri }) { book ->
+                        TextButton(onClick = { bookUri = book.uri; chooseBook = false }) { Text(book.title) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { chooseBook = false }) { Text("取消") } }
+        )
+    }
     Scaffold(
         topBar = {
             if (isGlass) {
@@ -158,6 +197,19 @@ fun VoiceManageScreen() {
             } else PaddingValues(0.dp),
             verticalArrangement = Arrangement.spacedBy(if (isGlass) 12.dp else 8.dp)
         ) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { chooseBook = true }, modifier = Modifier.weight(1f)) {
+                        val title = books.find { it.uri == selected }?.title ?: "选择书籍"
+                        Text(if (selected == null) "全部音色 · 按书筛选" else "$title（${groupedVoices.size}）")
+                    }
+                    if (selected != null) {
+                        TextButton(onClick = { manageGroup = !manageGroup }) {
+                            Text(if (manageGroup) "完成" else "管理分组")
+                        }
+                    }
+                }
+            }
             // 导入导出
             item {
                 Row(
@@ -166,8 +218,9 @@ fun VoiceManageScreen() {
                 ) {
                     OutlinedButton(
                         onClick = { exportLauncher.launch("voxengine_voices.json") },
+                        enabled = selected == null || groupedVoices.isNotEmpty(),
                         modifier = Modifier.weight(1f)
-                    ) { Text("导出音色", style = MaterialTheme.typography.bodySmall) }
+                    ) { Text(if (selected == null) "导出音色" else "导出本书音色", style = MaterialTheme.typography.bodySmall) }
                     OutlinedButton(
                         onClick = { importLauncher.launch(arrayOf("application/json")) },
                         modifier = Modifier.weight(1f)
@@ -175,7 +228,7 @@ fun VoiceManageScreen() {
                 }
             }
 
-            item {
+            if (selected == null) item {
                 Text(
                     if (isGlass) "预设音色 · ${presetVoices.size}" else "预设音色",
                     style = MaterialTheme.typography.titleMedium,
@@ -183,7 +236,7 @@ fun VoiceManageScreen() {
                 )
                 Spacer(Modifier.height(8.dp))
             }
-            items(presetVoices) { voice ->
+            if (selected == null) items(presetVoices) { voice ->
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(16.dp).fillMaxWidth(),
@@ -243,6 +296,20 @@ fun VoiceManageScreen() {
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(voice.name, style = MaterialTheme.typography.bodyLarge)
+                                        if (manageGroup && selected != null && membership != null) {
+                                            val assigned = voice.name in membership.assigned
+                                            val member = voice.id in membership.ids
+                                            TextButton(
+                                                enabled = !assigned,
+                                                onClick = { viewModel.setMembership(selected, voice.id, !member) }
+                                            ) {
+                                                Text(when {
+                                                    assigned -> "本书正在使用"
+                                                    member -> "移出本书"
+                                                    else -> "加入本书"
+                                                })
+                                            }
+                                        }
                                         Text(
                                             if (voice.type == "clone") "克隆音色" else "设计: ${voice.description}",
                                             style = MaterialTheme.typography.bodySmall
@@ -266,8 +333,10 @@ fun VoiceManageScreen() {
                                     IconButton(onClick = { editingVoice = voice }) {
                                         Icon(Icons.Default.Edit, "编辑标签")
                                     }
-                                    IconButton(onClick = { viewModel.deleteVoice(voice.id) }) {
-                                        Icon(Icons.Default.Delete, "删除")
+                                    if (selected == null) {
+                                        IconButton(onClick = { viewModel.deleteVoice(voice.id) }) {
+                                            Icon(Icons.Default.Delete, "删除")
+                                        }
                                     }
                                 }
                             }
@@ -309,7 +378,7 @@ fun VoiceManageScreen() {
         CloneVoiceDialog(
             onDismiss = { showAddDialog = false },
             onSave = { name, description, audioBase64 ->
-                viewModel.saveCloneVoice(name, description, audioBase64)
+                viewModel.saveCloneVoice(name, description, audioBase64, selected)
                 showAddDialog = false
             }
         )
@@ -319,7 +388,7 @@ fun VoiceManageScreen() {
         DesignVoiceDialog(
             onDismiss = { showDesignDialog = false },
             onSave = { name, description ->
-                viewModel.saveDesignVoice(name, description)
+                viewModel.saveDesignVoice(name, description, selected)
                 showDesignDialog = false
             }
         )

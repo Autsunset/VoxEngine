@@ -130,7 +130,7 @@ class ReaderPlaybackService : Service() {
 
     private fun startPlayback(intent: Intent) {
         val uri = intent.getStringExtra(EXTRA_URI) ?: return
-        val roleProfile = RoleProfileJson.parse(intent.getStringExtra(EXTRA_ROLE_PROFILE_JSON))
+        val profileJson = intent.getStringExtra(EXTRA_ROLE_PROFILE_JSON)
         state = PlaybackState(
             uri = uri,
             title = intent.getStringExtra(EXTRA_TITLE) ?: "本地小说",
@@ -151,7 +151,7 @@ class ReaderPlaybackService : Service() {
             retryBaseDelayMs = intent.getIntExtra(EXTRA_RETRY_BASE_DELAY_MS, DEFAULT_RETRY_BASE_DELAY_MS).coerceIn(500, 15_000).toLong(),
             // 分角色朗读档：旁白/对话/具名角色各自的音色与可选风格；未开启时仍透传，由 roleEnabled 控制。
             roleEnabled = intent.getBooleanExtra(EXTRA_ROLE_ENABLED, false),
-            roleProfile = roleProfile,
+            roleProfile = RoleProfileJson.parse(profileJson),
             synthesisOptions = ReaderSynthesisOptions.parse(intent.getStringExtra(EXTRA_SYNTHESIS_OPTIONS)),
             cacheOnly = intent.getBooleanExtra(EXTRA_CACHE_ONLY, false)
         )
@@ -164,14 +164,21 @@ class ReaderPlaybackService : Service() {
         sleepTimer.start(if (state?.cacheOnly == true) 0 else intent.getIntExtra(EXTRA_SLEEP_MINUTES, 0))
         notificationText = "准备播放"
         startForeground(NOTIFICATION_ID, buildNotification(notificationText, isPlaying = true))
-        playbackJob = serviceScope.launch { runPlayback() }
+        playbackJob = serviceScope.launch { runPlayback(loadProfile = profileJson == null) }
         publishPlaybackState(true)
         updateMediaMetadata(state?.title ?: "VoxEngine 听书")
         updateMediaPlaybackState()
     }
 
-    private suspend fun runPlayback() {
+    private suspend fun runPlayback(loadProfile: Boolean = false) {
         try {
+            val current = state ?: return
+            if (loadProfile && current.roleEnabled) {
+                current.roleProfile = withContext(Dispatchers.IO) {
+                    val settings = com.voxengine.data.SettingsRepository(applicationContext)
+                    RoleProfileJson.parse(settings.getReaderRoleProfileForBook(current.uri))
+                }
+            }
             runPlaybackSafely()
         } catch (e: CancellationException) {
             throw e
@@ -860,7 +867,7 @@ class ReaderPlaybackService : Service() {
         val retryCount: Int,
         val retryBaseDelayMs: Long,
         val roleEnabled: Boolean = false,
-        val roleProfile: RoleProfile = RoleProfile(),
+        var roleProfile: RoleProfile = RoleProfile(),
         val synthesisOptions: ReaderSynthesisOptions = ReaderSynthesisOptions(),
         val cacheOnly: Boolean = false,
         var speed: Float = 1.0f,

@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -37,13 +38,25 @@ class VoiceManageViewModel(app: Application) : AndroidViewModel(app) {
     val currentEngineId: StateFlow<String> =
         settings.currentEngine.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "mimo")
 
+    val books = db.readerBookDao().getAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun bookVoices(uri: String) = settings.bookVoices(uri).flowOn(Dispatchers.Default)
+
+    fun setMembership(uri: String, id: Long, include: Boolean) {
+        viewModelScope.launch { settings.setBookVoices(uri, setOf(id), include) }
+    }
+
     val voices: StateFlow<List<VoiceListItem>> = settings.currentEngine
         .distinctUntilChanged()
         .flatMapLatest { engineId -> db.voiceDao().getVoiceItemsByEngine(engineId) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val presetVoices: StateFlow<List<VoiceInfo>> = currentEngineId
-        .map { EngineRegistry.get(it)?.getVoices() ?: emptyList() }
+        .map { engineId ->
+            EngineRegistry.get(engineId)?.getVoices().orEmpty()
+                .filter { it.type == com.voxengine.engine.VoiceType.PRESET }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val supportsClone: StateFlow<Boolean> = currentEngineId
@@ -77,11 +90,11 @@ class VoiceManageViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun saveCloneVoice(name: String, description: String, audioBase64: String) {
+    fun saveCloneVoice(name: String, description: String, audioBase64: String, bookUri: String?) {
         viewModelScope.launch {
             // 只写 voiceParam，不再冗余写 audioBase64：
             // 双份 base64 会让 SELECT * 轻易超过 CursorWindow ~2MB，导致删/改闪退。
-            db.voiceDao().insert(
+            val id = db.voiceDao().insert(
                 VoiceEntity(
                     name = name,
                     type = "clone",
@@ -92,13 +105,14 @@ class VoiceManageViewModel(app: Application) : AndroidViewModel(app) {
                     engineId = currentEngineId.value
                 )
             )
+            if (bookUri != null) settings.setBookVoices(bookUri, setOf(id), true)
             (EngineRegistry.get("mimo") as? com.voxengine.engine.mimo.MiMoEngine)?.invalidateVoiceCache(name)
         }
     }
 
-    fun saveDesignVoice(name: String, description: String) {
+    fun saveDesignVoice(name: String, description: String, bookUri: String?) {
         viewModelScope.launch {
-            db.voiceDao().insert(
+            val id = db.voiceDao().insert(
                 VoiceEntity(
                     name = name,
                     type = "design",
@@ -108,6 +122,7 @@ class VoiceManageViewModel(app: Application) : AndroidViewModel(app) {
                     engineId = currentEngineId.value
                 )
             )
+            if (bookUri != null) settings.setBookVoices(bookUri, setOf(id), true)
             (EngineRegistry.get("mimo") as? com.voxengine.engine.mimo.MiMoEngine)?.invalidateVoiceCache(name)
         }
     }
@@ -133,24 +148,29 @@ class VoiceManageViewModel(app: Application) : AndroidViewModel(app) {
      * 导出全部音色（供 composable 序列化后写入 launcher 返回的 Uri）。
      * 逐条按 id 加载，且不读 audioBase64，避免 CursorWindow 闪退。
      */
-    suspend fun voicesForExport(): List<VoiceEntity> = withContext(Dispatchers.IO) {
-        db.voiceDao().getAllVoiceIds().mapNotNull { id ->
+    suspend fun voicesForExport(ids: List<Long>?): List<VoiceEntity> = withContext(Dispatchers.IO) {
+        (ids ?: db.voiceDao().getAllVoiceIds()).mapNotNull { id ->
             db.voiceDao().getVoiceForExportById(id)?.toEntity()
         }
     }
 
     /** 导入音色列表：跳过已存在（同 engineId+name），返回新增数量。 */
-    suspend fun importVoices(voices: List<VoiceEntity>): Int = withContext(Dispatchers.IO) {
+    suspend fun importVoices(voices: List<VoiceEntity>, bookUri: String?): Int = withContext(Dispatchers.IO) {
         var count = 0
+        val ids = mutableSetOf<Long>()
         for (voice in voices) {
-            if (!db.voiceDao().existsByEngineAndName(voice.engineId, voice.name)) {
+            val existing = db.voiceDao().findId(voice.engineId, voice.name)
+            val id = existing ?: run {
                 // 丢掉冗余 audioBase64，只保留 voiceParam
-                db.voiceDao().insert(voice.copy(id = 0, audioBase64 = null))
+                val inserted = db.voiceDao().insert(voice.copy(id = 0, audioBase64 = null))
                 (EngineRegistry.get("mimo") as? com.voxengine.engine.mimo.MiMoEngine)
                     ?.invalidateVoiceCache(voice.name)
                 count++
+                inserted
             }
+            ids += id
         }
+        if (bookUri != null) settings.setBookVoices(bookUri, ids, true)
         count
     }
 

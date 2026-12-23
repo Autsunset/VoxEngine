@@ -8,7 +8,8 @@ package com.voxengine.reader
  */
 data class RoleVoiceStyle(
     val voice: String? = null,
-    val style: String? = null
+    val style: String? = null,
+    val aliases: String? = null
 ) {
     /** 既未指定音色也未指定风格——视为空槽，展示"默认"。 */
     fun isEmpty() = voice.isNullOrBlank() && style.isNullOrBlank()
@@ -28,15 +29,20 @@ data class RoleMatchRule(
     val afterDialogue: Boolean = false,
     val enabled: Boolean = true
 ) {
+    @Transient private var compiled: Regex? = null
+
+    fun regex(): Regex = compiled ?: Regex(pattern).also { compiled = it }
+
     fun validate() {
         require(character.isNotBlank()) { "请填写目标角色名" }
         require(pattern.isNotBlank() && pattern.length <= 512) { "规则需为 1–512 字符的正则表达式" }
-        Regex(pattern)
+        regex()
     }
 }
 
 /** [RoleProfile] 的 JSON 序列化/反序列化（Gson）。ViewModel 写入、Service 解析共用。 */
 object RoleProfileJson {
+    const val MAX_RULES = 1000
     private val gson by lazy { com.google.gson.Gson() }
 
     fun serialize(profile: RoleProfile): String = gson.toJson(profile)
@@ -47,21 +53,39 @@ object RoleProfileJson {
     }
 
     /** Strict import: malformed files must not silently overwrite the current configuration. */
-    fun import(json: String): RoleProfile {
+    fun import(json: String, current: RoleProfile = RoleProfile()): RoleProfile {
         require(json.length <= 1_000_000) { "角色配置文件过大" }
         val root = com.google.gson.JsonParser.parseString(json)
-        require(root.isJsonObject && root.asJsonObject.entrySet().any {
-            it.key in setOf("narration", "dialogue", "characters", "matchRules")
-        }) { "不是角色配置文件" }
-        val profile = gson.fromJson(root, RoleProfile::class.java)
+        // A rules-only file replaces just the ordered rules, including an explicit [].
+        val rulesOnly = root.isJsonArray || (root.isJsonObject &&
+            root.asJsonObject.has("matchRules") && root.asJsonObject.entrySet().size == 1)
+        val profile = if (rulesOnly) {
+            val array = if (root.isJsonArray) root else root.asJsonObject.get("matchRules")
+            require(array.isJsonArray && array.asJsonArray.size() <= MAX_RULES) { "规则最多 $MAX_RULES 条" }
+            val characters = current.characters.toMutableMap()
+            val rules = array.asJsonArray.map {
+                require(it.isJsonObject) { "规则必须是对象" }
+                val rule = gson.fromJson(it, RoleMatchRule::class.java)
+                rule.validate()
+                characters.putIfAbsent(rule.character, RoleVoiceStyle())
+                rule
+            }
+            current.copy(characters = characters, matchRules = rules)
+        } else {
+            require(root.isJsonObject && root.asJsonObject.entrySet().any {
+                it.key in setOf("narration", "dialogue", "characters", "matchRules")
+            }) { "不是角色配置文件" }
+            gson.fromJson(root, RoleProfile::class.java)
+        }
         // Gson may supply null for explicit JSON null, including non-null Kotlin properties.
         val narration = requireNotNull(profile.narration) { "旁白配置不能为空" }
         val dialogue = requireNotNull(profile.dialogue) { "对话配置不能为空" }
         val characters = requireNotNull(profile.characters) { "角色列表不能为空" }
         val rules = requireNotNull(profile.matchRules) { "规则列表不能为空" }
-        require(characters.size <= 500 && rules.size <= 200) { "角色或规则数量过多" }
+        require(characters.size <= 500 && rules.size <= MAX_RULES) { "角色或规则数量过多" }
         characters.forEach { (name, assignment) ->
-            require(name.isNotBlank() && assignment != null) { "角色配置无效" }
+            require(name.isNotBlank()) { "角色配置无效" }
+            requireNotNull(assignment) { "角色配置无效" }
         }
         rules.forEach { rule ->
             requireNotNull(rule).validate()

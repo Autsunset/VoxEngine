@@ -14,11 +14,16 @@ object ReaderSpeechPlanner {
 
     fun build(content: String, roleEnabled: Boolean, profile: RoleProfile, options: ReaderSynthesisOptions): List<Chunk> {
         val paragraphs = content.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val aliases = profile.characters.flatMap { (name, style) ->
+            style.aliases.orEmpty().split(',', '，', '、').map { it.trim() to name }
+        }.filter { (alias, _) -> alias.isNotBlank() && alias !in profile.characters }
+            .distinct().groupBy({ it.first }, { it.second })
+            .mapNotNull { (alias, names) -> names.singleOrNull()?.let { alias to it } }.toMap()
         val chunks = mutableListOf<Chunk>()
         var chapterOffset = 0
         paragraphs.forEachIndexed { index, paragraph ->
             val normalized = SpeechTextNormalizer.normalize(paragraph)
-            val spans = if (roleEnabled) RoleSegmenter.segment(normalized, profile.characters.keys, profile.matchRules)
+            val spans = if (roleEnabled) RoleSegmenter.segment(normalized, profile.characters.keys, profile.matchRules, aliases)
                 else listOf(RoleSegment(SpeechRole.NARRATION, null, normalized))
             val context = if (options.contextEnabled) listOf(
                 paragraphs.getOrNull(index - 1).orEmpty().takeLast(350), paragraph.take(500),
