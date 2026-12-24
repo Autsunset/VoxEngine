@@ -13,18 +13,18 @@ object ReaderSpeechPlanner {
     )
 
     fun build(content: String, roleEnabled: Boolean, profile: RoleProfile, options: ReaderSynthesisOptions): List<Chunk> {
-        val paragraphs = content.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        val aliases = profile.characters.flatMap { (name, style) ->
-            style.aliases.orEmpty().split(',', '，', '、').map { it.trim() to name }
-        }.filter { (alias, _) -> alias.isNotBlank() && alias !in profile.characters }
-            .distinct().groupBy({ it.first }, { it.second })
-            .mapNotNull { (alias, names) -> names.singleOrNull()?.let { alias to it } }.toMap()
+        val lines = content.lines().map { it.trim() }
+        val paragraphs = lines.filter { it.isNotEmpty() }
+        val normalizedLines = lines.map(SpeechTextNormalizer::normalize)
+        val chapter = if (roleEnabled) {
+            attribute(normalizedLines, profile).filterIndexed { i, _ -> lines[i].isNotEmpty() }
+        } else null
+        val normalizedParagraphs = normalizedLines.filterIndexed { i, _ -> lines[i].isNotEmpty() }
         val chunks = mutableListOf<Chunk>()
         var chapterOffset = 0
         paragraphs.forEachIndexed { index, paragraph ->
-            val normalized = SpeechTextNormalizer.normalize(paragraph)
-            val spans = if (roleEnabled) RoleSegmenter.segment(normalized, profile.characters.keys, profile.matchRules, aliases)
-                else listOf(RoleSegment(SpeechRole.NARRATION, null, normalized))
+            val normalized = normalizedParagraphs[index]
+            val spans = chapter?.get(index) ?: listOf(RoleSegment(SpeechRole.NARRATION, null, normalized))
             val context = if (options.contextEnabled) listOf(
                 paragraphs.getOrNull(index - 1).orEmpty().takeLast(350), paragraph.take(500),
                 paragraphs.getOrNull(index + 1).orEmpty().take(350)
@@ -37,7 +37,7 @@ object ReaderSpeechPlanner {
                         // Translate normalized indices back to the source paragraph for progress.
                         val start = chapterOffset + (offset.toLong() * paragraph.length / normalized.length.coerceAtLeast(1)).toInt()
                         val end = chapterOffset + ((offset + part.length).toLong() * paragraph.length / normalized.length.coerceAtLeast(1)).toInt()
-                        chunks += Chunk(index, start, end, ReaderPlaybackPlanner.RoleChunk(span.role, span.character, part), context)
+                        chunks += Chunk(index, start, end, ReaderPlaybackPlanner.RoleChunk(span.role, span.character, part, span.kind), context)
                     }
                     offset += part.length
                 }
@@ -45,6 +45,31 @@ object ReaderSpeechPlanner {
             chapterOffset += paragraph.length
         }
         return chunks
+    }
+
+    private fun attribute(
+        lines: List<String>,
+        profile: RoleProfile,
+        onDecision: ((DialogueTurn, SpeakerDecision) -> Unit)? = null,
+    ): List<List<RoleSegment>> {
+        val aliases = profile.characters.flatMap { (name, style) ->
+            style.aliases.orEmpty().split(',', '，', '、').map { it.trim() to name }
+        }.filter { (alias, _) -> alias.isNotBlank() && alias !in profile.characters }
+            .distinct().groupBy({ it.first }, { it.second })
+            .mapNotNull { (alias, names) -> names.singleOrNull()?.let { alias to it } }.toMap()
+        return RoleSegmenter.chapter(lines, profile.characters.keys, profile.matchRules, aliases, onDecision)
+    }
+
+    internal fun preview(text: String, profile: RoleProfile): SpeakerPreview {
+        val lines = text.lineSequence().map { it.trim() }
+            .map(SpeechTextNormalizer::normalize).toList()
+        val rows = mutableListOf<Pair<DialogueTurn, SpeakerDecision>>()
+        attribute(lines, profile) { turn, decision -> rows += turn to decision }
+        return SpeakerPreview.summarize(
+            rows,
+            profile.matchRules.indices.filter { profile.matchRules[it].enabled },
+            profile.characters.filterValues { !it.voice.isNullOrBlank() }.keys,
+        )
     }
 
     fun offsetFor(pages: List<TxtPage>, pageIndex: Int, paragraphIndex: Int): Int =

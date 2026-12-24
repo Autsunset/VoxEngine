@@ -6,15 +6,21 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.unit.dp
-import com.voxengine.reader.RoleProfileJson
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import com.voxengine.reader.DialogueKind
 import com.voxengine.reader.RoleMatchRule
+import com.voxengine.reader.ReaderSpeechPlanner
 import com.voxengine.reader.RoleProfile
+import com.voxengine.reader.RoleProfileJson
+import com.voxengine.reader.SpeakerPreview
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun RoleMatchRuleEditor(
@@ -24,6 +30,7 @@ internal fun RoleMatchRuleEditor(
     onExport: () -> Unit
 ) {
     var editing by remember { mutableStateOf<Int?>(null) }
+    var previewOpen by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     TextButton(onClick = { expanded = !expanded }) {
@@ -39,7 +46,8 @@ internal fun RoleMatchRuleEditor(
         )
         val matches = remember(profile.matchRules, query) {
             profile.matchRules.withIndex().filter { (_, rule) ->
-                rule.character.contains(query, true) || rule.pattern.contains(query, true)
+                rule.character.contains(query, true) || rule.pattern.contains(query, true) ||
+                    rule.notPattern.orEmpty().contains(query, true)
             }
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
@@ -59,10 +67,16 @@ internal fun RoleMatchRuleEditor(
                 }
             }
         }
-        OutlinedButton(
-            onClick = { editing = profile.matchRules.size },
-            enabled = profile.characters.isNotEmpty() && profile.matchRules.size < RoleProfileJson.MAX_RULES
-        ) { Text("添加匹配规则") }
+        Row {
+            OutlinedButton(
+                onClick = { editing = profile.matchRules.size },
+                enabled = profile.characters.isNotEmpty() && profile.matchRules.size < RoleProfileJson.MAX_RULES
+            ) { Text("添加匹配规则") }
+            TextButton(onClick = { previewOpen = true }) { Text("试运行") }
+        }
+    }
+    if (previewOpen) {
+        RulePreviewDialog(profile, onDismiss = { previewOpen = false })
     }
     Row {
         TextButton(onClick = onImport) { Text("导入角色与规则") }
@@ -72,8 +86,9 @@ internal fun RoleMatchRuleEditor(
         val original = profile.matchRules.getOrNull(index) ?: RoleMatchRule()
         var character by remember(index) { mutableStateOf(original.character) }
         var pattern by remember(index) { mutableStateOf(original.pattern) }
+        var exclude by remember(index) { mutableStateOf(original.notPattern.orEmpty()) }
         var after by remember(index) { mutableStateOf(original.afterDialogue) }
-        val rule = RoleMatchRule(character.trim(), pattern, after, original.enabled)
+        val rule = RoleMatchRule(character.trim(), pattern, after, original.enabled, exclude.ifEmpty { null })
         val error = runCatching {
             rule.validate()
             require(rule.character in profile.characters) { "目标角色需先添加音色" }
@@ -85,6 +100,13 @@ internal fun RoleMatchRuleEditor(
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     OutlinedTextField(character, { character = it }, label = { Text("目标角色名") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(pattern, { pattern = it }, label = { Text("正则表达式") }, placeholder = { Text("例如：(小张|张公子).*笑道") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = exclude,
+                        onValueChange = { exclude = it },
+                        label = { Text("排除正则（可选）") },
+                        placeholder = { Text("例如：听到陈离|对着陈离") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row {
                         Text("匹配对话后的旁白", modifier = Modifier.weight(1f))
                         Switch(after, { after = it })
@@ -98,5 +120,81 @@ internal fun RoleMatchRuleEditor(
             }) { Text("保存") } },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } }
         )
+    }
+}
+
+@Composable
+private fun RulePreviewDialog(profile: RoleProfile, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf("") }
+    var report by remember(profile) { mutableStateOf("") }
+    var running by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("角色匹配试运行") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it.take(5000)
+                        report = ""
+                    },
+                    enabled = !running,
+                    label = { Text("粘贴旁白与对白（最多 5000 字）") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (report.isNotEmpty()) Text(report)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !running && text.isNotBlank(),
+                onClick = {
+                    running = true
+                    scope.launch {
+                        try {
+                            report = withContext(Dispatchers.Default) {
+                                ReaderSpeechPlanner.preview(text, profile).display(profile)
+                            }
+                        } finally {
+                            running = false
+                        }
+                    }
+                },
+            ) { Text(if (running) "识别中…" else "试运行") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+}
+
+private fun SpeakerPreview.display(profile: RoleProfile): String = buildString {
+    if (rows.isEmpty()) return "未检测到对白"
+    appendLine("已归属 $assigned/${rows.size} ($coverage%) · 未识别 ${rows.size - assigned} · 专属音色 $voiced")
+    if (ruleHits.isNotEmpty()) {
+        appendLine("规则命中")
+        appendLine(ruleHits.entries.joinToString("  ") { (i, count) -> "#${i + 1} × $count" })
+    }
+    for ((turn, match) in rows) {
+        appendLine()
+        appendLine(turn.text)
+        append(match.speaker ?: "未识别")
+        when (match.kind) {
+            DialogueKind.Crowd -> append(" · 群声")
+            DialogueKind.Thought -> append(" · 心声")
+            DialogueKind.Ordinary -> Unit
+        }
+        val voice = profile.characters[match.speaker]?.voice ?: profile.fallbackVoice(match.kind) ?: profile.dialogue.voice
+        if (voice != null) append(" → $voice")
+        when {
+            match.ruleIndex != null -> append(" · #${match.ruleIndex + 1}")
+            match.inferred -> append(" · 双人轮替")
+            match.continuation -> append(" · 续句")
+            match.speaker != null -> append(" · 旁白线索")
+        }
+        if (match.evidence.isNotBlank()) append(" · ${match.evidence}")
+        appendLine()
     }
 }

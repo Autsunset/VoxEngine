@@ -15,7 +15,12 @@ object ReaderPlaybackPlanner {
      * 一个待合成片段：携带 [role]/[character]（分角色路由用）与 [text]（已按长度切分）。
      * 角色关闭时所有片段均为 [SpeechRole.NARRATION]、character=null，退化为单音色行为。
      */
-    data class RoleChunk(val role: SpeechRole, val character: String?, val text: String)
+    data class RoleChunk(
+        val role: SpeechRole,
+        val character: String?,
+        val text: String,
+        val kind: DialogueKind = DialogueKind.Ordinary,
+    )
 
     fun buildPrefetchWindow(
         chapters: List<TxtChapter>,
@@ -192,7 +197,8 @@ object ReaderPlaybackPlanner {
                         span.role,
                         span.character,
                         span.text,
-                        chunkChars
+                        chunkChars,
+                        span.kind
                     )
                 }
             } else {
@@ -219,13 +225,14 @@ object ReaderPlaybackPlanner {
         role: SpeechRole,
         character: String?,
         text: String,
-        chunkChars: Int
+        chunkChars: Int,
+        kind: DialogueKind = DialogueKind.Ordinary,
     ): Int {
         var chunkIndex = startChunkIndex
         for (part in splitTextForTts(text, chunkChars)) {
             // 跳过纯符号片段（无字/数字）：送合成只会产生杂音。
             if (part.none { it.isLetterOrDigit() }) continue
-            chunks += ChunkKey(position, paragraphIndex, chunkIndex) to RoleChunk(role, character, part)
+            chunks += ChunkKey(position, paragraphIndex, chunkIndex) to RoleChunk(role, character, part, kind)
             chunkIndex += 1
         }
         return chunkIndex

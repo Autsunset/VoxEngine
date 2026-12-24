@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.voxengine.engine.VoiceInfo
+import com.voxengine.reader.DialogueKind
 import com.voxengine.reader.RoleProfile
 import kotlin.math.roundToInt
 
@@ -49,6 +50,7 @@ internal fun ReaderSettingsPanel(
     onNarrationStyleChange: (String) -> Unit,
     onDialogueVoiceChange: (VoiceInfo?) -> Unit,
     onDialogueStyleChange: (String) -> Unit,
+    onFallbackVoiceChange: (DialogueKind, VoiceInfo?) -> Unit,
     onCharacterSave: (String, String, String, String) -> Unit,
     onCharacterRemove: (String) -> Unit,
     onRulesChange: (List<com.voxengine.reader.RoleMatchRule>) -> Unit,
@@ -147,6 +149,21 @@ internal fun ReaderSettingsPanel(
                 placeholder = { Text("留空用默认风格") },
                 modifier = Modifier.fillMaxWidth()
             )
+            for (kind in DialogueKind.entries) {
+                val (label, selected) = when (kind) {
+                    DialogueKind.Ordinary -> "未识别对白" to roleProfile.unknownVoice
+                    DialogueKind.Crowd -> "群声" to roleProfile.crowdVoice
+                    DialogueKind.Thought -> "心声" to roleProfile.thoughtVoice
+                }
+                val defaultLabel = if (kind == DialogueKind.Ordinary) "跟随对话音色" else "跟随未识别对白"
+                RoleVoicePicker(
+                    label = label,
+                    selectedName = voices.firstOrNull { it.id == selected }?.name ?: selected ?: defaultLabel,
+                    voices = voices,
+                    defaultLabel = defaultLabel,
+                    onSelected = { onFallbackVoiceChange(kind, it) }
+                )
+            }
             CharacterVoiceEditor(
                 roleProfile = roleProfile,
                 voices = voices,
