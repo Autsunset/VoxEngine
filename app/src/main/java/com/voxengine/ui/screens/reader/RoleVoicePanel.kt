@@ -48,6 +48,7 @@ internal fun RoleVoicePicker(
     selectedName: String,
     voices: List<VoiceInfo>,
     onSelected: (VoiceInfo?) -> Unit,
+    defaultLabel: String = "默认（同主音色）",
     allowDefault: Boolean = true
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -63,7 +64,7 @@ internal fun RoleVoicePicker(
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             if (allowDefault) {
                 DropdownMenuItem(
-                    text = { Text("默认（同主音色）") },
+                    text = { Text(defaultLabel) },
                     onClick = { onSelected(null); expanded = false }
                 )
             }

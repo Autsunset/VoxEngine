@@ -19,19 +19,46 @@ data class RoleProfile(
     val narration: RoleVoiceStyle = RoleVoiceStyle(),
     val dialogue: RoleVoiceStyle = RoleVoiceStyle(),
     val characters: Map<String, RoleVoiceStyle> = emptyMap(),
-    val matchRules: List<RoleMatchRule> = emptyList()
-)
+    val matchRules: List<RoleMatchRule> = emptyList(),
+    val unknownVoice: String? = null,
+    val crowdVoice: String? = null,
+    val thoughtVoice: String? = null,
+) {
+    fun fallbackVoice(kind: DialogueKind): String? = when (kind) {
+        DialogueKind.Ordinary -> unknownVoice
+        DialogueKind.Crowd -> crowdVoice ?: unknownVoice
+        DialogueKind.Thought -> thoughtVoice ?: unknownVoice
+    }
+
+    fun assignedVoices(): Set<String> = buildSet {
+        addAll(listOfNotNull(narration.voice, dialogue.voice, unknownVoice, crowdVoice, thoughtVoice))
+        characters.values.mapNotNullTo(this) { it.voice }
+    }
+
+    fun voiceFor(chunk: ReaderPlaybackPlanner.RoleChunk, mainVoice: String): String =
+        RoleSegmenter.voiceForResolvedCharacter(
+            role = chunk.role,
+            narrationVoice = narration.voice,
+            dialogueVoice = fallbackVoice(chunk.kind) ?: dialogue.voice,
+            characterVoice = characters[chunk.character]?.voice,
+            fallback = mainVoice,
+        )
+}
 
 /** Rules run in order before built-in speaker detection. Context never becomes spoken text. */
 data class RoleMatchRule(
     val character: String = "",
     val pattern: String = "",
     val afterDialogue: Boolean = false,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val notPattern: String? = null,
 ) {
-    @Transient private var compiled: Regex? = null
+    @Transient private var compiled: DialoguePattern? = null
 
-    fun regex(): Regex = compiled ?: Regex(pattern).also { compiled = it }
+    fun regex(): Regex = compiledPattern().regex
+
+    internal fun compiledPattern(): DialoguePattern =
+        compiled ?: DialoguePattern(pattern, notPattern).also { compiled = it }
 
     fun validate() {
         require(character.isNotBlank()) { "请填写目标角色名" }
@@ -73,13 +100,13 @@ object RoleProfileJson {
             current.copy(characters = characters, matchRules = rules)
         } else {
             require(root.isJsonObject && root.asJsonObject.entrySet().any {
-                it.key in setOf("narration", "dialogue", "characters", "matchRules")
+                it.key in setOf("narration", "dialogue", "characters", "matchRules", "unknownVoice", "crowdVoice", "thoughtVoice")
             }) { "不是角色配置文件" }
             gson.fromJson(root, RoleProfile::class.java)
         }
         // Gson may supply null for explicit JSON null, including non-null Kotlin properties.
-        val narration = requireNotNull(profile.narration) { "旁白配置不能为空" }
-        val dialogue = requireNotNull(profile.dialogue) { "对话配置不能为空" }
+        requireNotNull(profile.narration) { "旁白配置不能为空" }
+        requireNotNull(profile.dialogue) { "对话配置不能为空" }
         val characters = requireNotNull(profile.characters) { "角色列表不能为空" }
         val rules = requireNotNull(profile.matchRules) { "规则列表不能为空" }
         require(characters.size <= 500 && rules.size <= MAX_RULES) { "角色或规则数量过多" }
@@ -91,6 +118,10 @@ object RoleProfileJson {
             requireNotNull(rule).validate()
             require(rule.character in characters) { "规则目标角色不存在：${rule.character}" }
         }
-        return RoleProfile(narration, dialogue, characters, rules)
+        return profile.copy(
+            unknownVoice = profile.unknownVoice?.takeIf(String::isNotBlank),
+            crowdVoice = profile.crowdVoice?.takeIf(String::isNotBlank),
+            thoughtVoice = profile.thoughtVoice?.takeIf(String::isNotBlank),
+        )
     }
 }

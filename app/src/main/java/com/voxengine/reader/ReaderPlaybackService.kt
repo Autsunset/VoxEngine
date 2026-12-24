@@ -353,13 +353,7 @@ class ReaderPlaybackService : Service() {
     ): Pair<String, String?> {
         val profile = playbackState.roleProfile
         val characterAssignment = chunk.character?.let { profile.characters[it] }
-        val voice = RoleSegmenter.voiceForResolvedCharacter(
-            role = chunk.role,
-            narrationVoice = profile.narration.voice,
-            dialogueVoice = profile.dialogue.voice,
-            characterVoice = characterAssignment?.voice,
-            fallback = playbackState.voice
-        )
+        val voice = profile.voiceFor(chunk, playbackState.voice)
         val style = when (chunk.role) {
             SpeechRole.NARRATION -> profile.narration.style
             SpeechRole.DIALOGUE -> characterAssignment?.style ?: profile.dialogue.style
@@ -376,12 +370,7 @@ class ReaderPlaybackService : Service() {
         db: AppDatabase
     ): Map<String, Boolean> = withContext(Dispatchers.IO) {
         val profile = playbackState.roleProfile
-        val names = buildSet {
-            add(playbackState.voice)
-            profile.narration.voice?.let { add(it) }
-            profile.dialogue.voice?.let { add(it) }
-            for (assignment in profile.characters.values) assignment.voice?.let { add(it) }
-        }
+        val names = profile.assignedVoices() + playbackState.voice
         val typesByName = db.voiceDao()
             .getVoiceTypesByEngineAndNames(playbackState.engineId, names.toList())
             .associate { it.name to it.type }

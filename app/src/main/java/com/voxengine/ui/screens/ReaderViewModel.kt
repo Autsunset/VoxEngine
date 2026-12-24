@@ -541,6 +541,17 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
     fun setDialogueVoice(voice: com.voxengine.engine.VoiceInfo?) =
         updateRoleProfile { it.copy(dialogue = it.dialogue.copy(voice = voice?.id?.takeIf { v -> v.isNotBlank() })) }
 
+    fun setFallbackVoice(kind: com.voxengine.reader.DialogueKind, voice: com.voxengine.engine.VoiceInfo?) {
+        val id = voice?.id?.takeIf(String::isNotBlank)
+        updateRoleProfile { current ->
+            when (kind) {
+                com.voxengine.reader.DialogueKind.Ordinary -> current.copy(unknownVoice = id)
+                com.voxengine.reader.DialogueKind.Crowd -> current.copy(crowdVoice = id)
+                com.voxengine.reader.DialogueKind.Thought -> current.copy(thoughtVoice = id)
+            }
+        }
+    }
+
     fun setDialogueStyle(style: String) =
         updateRoleProfile { it.copy(dialogue = it.dialogue.copy(style = style.takeIf { s -> s.isNotBlank() })) }
 

@@ -90,9 +90,7 @@ class SettingsRepository(private val context: Context) {
         val ids = members.orEmpty().split(',').mapNotNull(String::toLongOrNull).toSet()
         val json = parseStringMap(profiles.orEmpty())[bookUri]
         val profile = com.voxengine.reader.RoleProfileJson.parse(json)
-        val assigned = (profile.characters.values + profile.narration + profile.dialogue)
-            .mapNotNull { it.voice }.toSet()
-        BookVoices(ids, assigned)
+        BookVoices(ids, profile.assignedVoices())
     }
 
     suspend fun setBookVoices(bookUri: String, ids: Set<Long>, include: Boolean) {

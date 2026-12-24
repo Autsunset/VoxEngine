@@ -279,6 +279,7 @@ fun ReaderScreen(
                         roleProfile = uiState.roleProfile,
                         onNarrationVoiceChange = { viewModel.setNarrationVoice(it) },
                         onNarrationStyleChange = { viewModel.setNarrationStyle(it) },
+                        onFallbackVoiceChange = viewModel::setFallbackVoice,
                         onDialogueVoiceChange = { viewModel.setDialogueVoice(it) },
                         onDialogueStyleChange = { viewModel.setDialogueStyle(it) },
                         onCharacterSave = viewModel::saveCharacterVoice,
