@@ -33,6 +33,8 @@ object RoleSegmenter {
         matchRules: List<RoleMatchRule>,
         aliases: Map<String, String>,
         onDecision: ((DialogueTurn, SpeakerDecision) -> Unit)? = null,
+        voices: Map<String, com.voxengine.engine.VoiceInfo> = emptyMap(),
+        overrides: Map<Int, String> = emptyMap(),
     ): List<List<RoleSegment>> {
         val rules = matchRules.mapIndexedNotNull { i, rule ->
             if (!rule.enabled || rule.character !in configuredNames) return@mapIndexedNotNull null
@@ -69,7 +71,7 @@ object RoleSegmenter {
                 }
             }
         }
-        val decisions = DialogueAttribution(names, rules).resolve(lines, turns)
+        val decisions = DialogueAttribution(names, rules, voices).resolve(lines, turns, overrides)
         var index = 0
         return paragraphs.map { spans ->
             spans.map { span ->

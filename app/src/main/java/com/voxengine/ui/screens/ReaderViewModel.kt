@@ -160,6 +160,8 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             db.withTransaction {
                 db.readerChapterDao().deleteByBookUri(book.uri)
+                db.attributionDao().clearCache(book.uri)
+                db.attributionDao().deleteCorrections(book.uri)
                 db.readerBookDao().deleteByUri(book.uri)
             }
             settings.removeBookVoices(book.uri)

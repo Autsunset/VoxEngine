@@ -1,5 +1,9 @@
 package com.voxengine.reader
 
+import com.voxengine.engine.VoiceAgeGroup
+import com.voxengine.engine.VoiceGender
+import com.voxengine.engine.VoiceInfo
+
 enum class DialogueKind { Ordinary, Crowd, Thought }
 
 internal data class DialogueTurn(
@@ -10,7 +14,13 @@ internal data class DialogueTurn(
     val thought: Boolean = false,
     val locked: Boolean = false,
     val sceneStart: Boolean = false,
-)
+) {
+    val soundEffect = soundPattern.matches(text)
+
+    companion object {
+        private val soundPattern = Regex("""^[“「『‘"]?(?:砰|啪|咚|轰|哐|咔嚓|哗啦|噗通|叮咚)+[！!。…—]*[”」』’"]?$""")
+    }
+}
 
 internal class DialoguePattern(pattern: String, notPattern: String?) {
     val regex = Regex(pattern)
@@ -51,6 +61,7 @@ internal data class SpeakerDecision(
 internal class DialogueAttribution(
     private val names: Map<String, String>,
     private val rules: List<DialogueRule>,
+    private val voices: Map<String, VoiceInfo> = emptyMap(),
 ) {
     private val speech = Regex(
         """(?:说[道着]?|问道?|答道?|喊道?|叫道?|骂道?|吼道?|喝道|笑道|怒道|道|开口|心想|想道|暗道|心道)[，,：:\s]*$"""
@@ -69,7 +80,11 @@ internal class DialogueAttribution(
     private val punctuation = "。！？!?；;\n"
     private val cues = "，,：:、"
 
-    fun resolve(lines: List<String>, turns: List<DialogueTurn>): List<SpeakerDecision> {
+    fun resolve(
+        lines: List<String>,
+        turns: List<DialogueTurn>,
+        overrides: Map<Int, String> = emptyMap(),
+    ): List<SpeakerDecision> {
         var older: String? = null
         var last: String? = null
         var previousDecision: SpeakerDecision? = null
@@ -121,12 +136,14 @@ internal class DialogueAttribution(
                 guesses = 0
                 participants.clear()
             }
-            val explicit = if (turn.locked) null else matchRule(preceding, following)
-            val named = if (turn.locked || explicit != null || kind == DialogueKind.Crowd) null
-                else matchSpeaker(prefix, suffix)
+            val explicit = if (turn.locked) null else overrides[i]?.let { SpeakerDecision(it) }
+                ?: matchRule(preceding, following)
+            val named = if (turn.locked || explicit != null || kind == DialogueKind.Crowd || turn.soundEffect) null
+                else matchSpeaker(prefix, suffix) ?: matchVocalCue(prefix, suffix, participants)
             val decision = when {
                 turn.locked -> SpeakerDecision()
                 explicit != null -> explicit
+                turn.soundEffect -> SpeakerDecision()
                 named != null -> named
                 continues -> SpeakerDecision(previousDecision?.speaker, continuation = true)
                 participants.size == 2 && older != null && older != last &&
@@ -157,6 +174,37 @@ internal class DialogueAttribution(
             return SpeakerDecision(rule.speaker, rule.index, hit)
         }
         return null
+    }
+
+    // A voice cue alone must be distinctive. Gender alone cannot identify a speaker.
+    private val vocalCue = Regex("""(?:声音|嗓音|声线|男声|女声|童声)""")
+
+    private fun matchVocalCue(prefix: String, suffix: String, participants: Set<String>): SpeakerDecision? {
+        if (voices.isEmpty()) return null
+        val cue = listOf(prefix, suffix).singleOrNull { vocalCue.containsMatchIn(it) } ?: return null
+        if (names.keys.any { it in cue }) return null
+        val gender = when {
+            "女声" in cue -> VoiceGender.FEMALE
+            "男声" in cue -> VoiceGender.MALE
+            else -> null
+        }
+        val age = when {
+            "童声" in cue || "稚嫩" in cue -> VoiceAgeGroup.CHILD
+            "苍老" in cue || "年迈" in cue -> VoiceAgeGroup.OLD
+            "年轻" in cue || "青年" in cue -> VoiceAgeGroup.YOUNG
+            "中年" in cue -> VoiceAgeGroup.MIDDLE
+            else -> null
+        }
+        val scores = voices.mapValues { (name, info) ->
+            if (participants.size >= 2 && name !in participants) return@mapValues 0
+            if (gender != null && info.gender != null && gender != info.gender) return@mapValues 0
+            val tags = info.tags.distinct().count { it.length >= 2 && it in cue }
+            tags * 3 + (if (gender != null && gender == info.gender) 1 else 0) +
+                (if (age != null && age == info.ageGroup) 2 else 0)
+        }
+        val best = scores.values.maxOrNull()?.takeIf { it >= 3 } ?: return null
+        val winner = scores.entries.singleOrNull { it.value == best } ?: return null
+        return SpeakerDecision(winner.key, evidence = cue)
     }
 
     private fun matchSpeaker(prefix: String, suffix: String): SpeakerDecision? {

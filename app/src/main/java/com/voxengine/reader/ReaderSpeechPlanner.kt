@@ -1,6 +1,7 @@
 package com.voxengine.reader
 
 import com.voxengine.util.SpeechTextNormalizer
+import com.voxengine.engine.VoiceInfo
 
 /** Speech boundaries depend on the source paragraphs, never the current screen size. */
 object ReaderSpeechPlanner {
@@ -12,12 +13,19 @@ object ReaderSpeechPlanner {
         val context: String?
     )
 
-    fun build(content: String, roleEnabled: Boolean, profile: RoleProfile, options: ReaderSynthesisOptions): List<Chunk> {
+    fun build(
+        content: String,
+        roleEnabled: Boolean,
+        profile: RoleProfile,
+        options: ReaderSynthesisOptions,
+        voices: Map<String, VoiceInfo> = emptyMap(),
+        overrides: Map<Int, String> = emptyMap(),
+    ): List<Chunk> {
         val lines = content.lines().map { it.trim() }
         val paragraphs = lines.filter { it.isNotEmpty() }
         val normalizedLines = lines.map(SpeechTextNormalizer::normalize)
         val chapter = if (roleEnabled) {
-            attribute(normalizedLines, profile).filterIndexed { i, _ -> lines[i].isNotEmpty() }
+            attribute(normalizedLines, profile, voices, overrides).filterIndexed { i, _ -> lines[i].isNotEmpty() }
         } else null
         val normalizedParagraphs = normalizedLines.filterIndexed { i, _ -> lines[i].isNotEmpty() }
         val chunks = mutableListOf<Chunk>()
@@ -50,6 +58,8 @@ object ReaderSpeechPlanner {
     private fun attribute(
         lines: List<String>,
         profile: RoleProfile,
+        voices: Map<String, VoiceInfo>,
+        overrides: Map<Int, String>,
         onDecision: ((DialogueTurn, SpeakerDecision) -> Unit)? = null,
     ): List<List<RoleSegment>> {
         val aliases = profile.characters.flatMap { (name, style) ->
@@ -57,14 +67,19 @@ object ReaderSpeechPlanner {
         }.filter { (alias, _) -> alias.isNotBlank() && alias !in profile.characters }
             .distinct().groupBy({ it.first }, { it.second })
             .mapNotNull { (alias, names) -> names.singleOrNull()?.let { alias to it } }.toMap()
-        return RoleSegmenter.chapter(lines, profile.characters.keys, profile.matchRules, aliases, onDecision)
+        return RoleSegmenter.chapter(lines, profile.characters.keys, profile.matchRules, aliases, onDecision, voices, overrides)
     }
 
-    internal fun preview(text: String, profile: RoleProfile): SpeakerPreview {
+    internal fun preview(
+        text: String,
+        profile: RoleProfile,
+        voices: Map<String, VoiceInfo> = emptyMap(),
+        overrides: Map<Int, String> = emptyMap(),
+    ): SpeakerPreview {
         val lines = text.lineSequence().map { it.trim() }
             .map(SpeechTextNormalizer::normalize).toList()
         val rows = mutableListOf<Pair<DialogueTurn, SpeakerDecision>>()
-        attribute(lines, profile) { turn, decision -> rows += turn to decision }
+        attribute(lines, profile, voices, overrides) { turn, decision -> rows += turn to decision }
         return SpeakerPreview.summarize(
             rows,
             profile.matchRules.indices.filter { profile.matchRules[it].enabled },

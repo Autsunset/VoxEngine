@@ -28,6 +28,47 @@ data class BookVoices(val ids: Set<Long>, val assigned: Set<String>) {
 
 class SettingsRepository(private val context: Context) {
 
+    private val aiEnabled = booleanPreferencesKey("attribution_enabled")
+    private val aiBase = stringPreferencesKey("attribution_url")
+    private val aiModel = stringPreferencesKey("attribution_model")
+    private val aiUnknown = booleanPreferencesKey("attribution_unknown")
+    private val aiThreshold = floatPreferencesKey("attribution_threshold")
+    private val aiMax = intPreferencesKey("attribution_max_chars")
+    private val aiKey = stringPreferencesKey("attribution_key_encrypted")
+
+    val attribution = context.dataStore.data.map { prefs ->
+        AttributionSettings(
+            enabled = prefs[aiEnabled] ?: false,
+            baseUrl = prefs[aiBase] ?: prefs[KEY_BASE_URL] ?: "https://api.xiaomimimo.com",
+            model = prefs[aiModel].orEmpty(),
+            onlyUnknown = prefs[aiUnknown] ?: true,
+            threshold = prefs[aiThreshold] ?: 0.6f,
+            maxChars = prefs[aiMax] ?: 16000,
+            hasKey = prefs[aiKey] != null,
+        )
+    }.distinctUntilChanged()
+
+    suspend fun saveAttribution(config: AttributionSettings, newKey: String?) {
+        context.dataStore.edit { prefs ->
+            if (newKey != null || config.baseUrl != prefs[aiBase]) {
+                if (newKey.isNullOrBlank()) prefs.remove(aiKey)
+                else prefs[aiKey] = AttributionKey.encrypt(newKey.trim(), config.baseUrl)
+            }
+            prefs[aiEnabled] = config.enabled
+            prefs[aiBase] = config.baseUrl
+            prefs[aiModel] = config.model
+            prefs[aiUnknown] = config.onlyUnknown
+            prefs[aiThreshold] = config.threshold
+            prefs[aiMax] = config.maxChars
+        }
+    }
+
+    suspend fun attributionKey(config: AttributionSettings): String? {
+        val prefs = context.dataStore.data.first()
+        if (prefs[aiEnabled] != true || prefs[aiBase] != config.baseUrl) return null
+        return prefs[aiKey]?.let { AttributionKey.decrypt(it, config.baseUrl) }
+    }
+
     val baseUrl: Flow<String> = context.dataStore.data.map { it[KEY_BASE_URL] ?: "https://api.xiaomimimo.com" }
     val apiKey: Flow<String> = context.dataStore.data.map { it[KEY_API_KEY] ?: "" }
     val defaultVoice: Flow<String> = context.dataStore.data.map { it[KEY_DEFAULT_VOICE] ?: "冰糖" }

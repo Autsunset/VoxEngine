@@ -426,6 +426,8 @@ fun SettingsScreen() {
         }
         }
 
+        AttributionSettingsCard(settings)
+
         // 默认语音
         Card(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
             Column(modifier = Modifier.padding(16.dp)) {

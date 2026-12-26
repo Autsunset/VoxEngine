@@ -232,6 +232,10 @@ class ReaderPlaybackService : Service() {
         playbackState.chapterCount = chapters.size
         // 分角色开启时，旁白/对话/各角色音色可能各异；预取所有可能用到的音色的类型，决定是否需要节流。
         val voiceConservative = buildVoiceConservativeMap(playbackState, db)
+        val roster = if (playbackState.roleEnabled) withContext(Dispatchers.IO) {
+            AttributionRoster(playbackState.roleProfile, engine.getVoices())
+        } else null
+        val settings = com.voxengine.data.SettingsRepository(applicationContext)
 
         val firstChapter = playbackState.chapterIndex.coerceIn(chapters.indices)
         val cacheEnd = minOf(chapters.size, firstChapter + playbackState.synthesisOptions.cacheChapters)
@@ -243,7 +247,20 @@ class ReaderPlaybackService : Service() {
         for (chapterIndex in firstChapter until (if (playbackState.cacheOnly) cacheEnd else chapters.size)) {
             if (!playbackState.cacheOnly && playbackState.stopAfterChapters > 0 && completedChapters >= playbackState.stopAfterChapters) break
             val chapter = chapters[chapterIndex]
-            val allChunks = ReaderSpeechPlanner.build(chapter.content, playbackState.roleEnabled, playbackState.roleProfile, playbackState.synthesisOptions)
+            val allChunks = withContext(Dispatchers.Default) {
+                val speakers = if (roster == null) emptyMap() else try {
+                    ChapterAttribution(db.attributionDao(), playbackState.uri, roster, settings.attribution.first())
+                        .load(chapterIndex, contentHash(chapter.content)).speakers
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyMap()
+                }
+                ReaderSpeechPlanner.build(
+                    chapter.content, playbackState.roleEnabled, playbackState.roleProfile,
+                    playbackState.synthesisOptions, roster?.metadata.orEmpty(), speakers,
+                )
+            }
             val offset = if (chapterIndex == firstChapter) startOffset else 0
             val chunks = allChunks.filter { it.end > offset }
             coroutineScope {

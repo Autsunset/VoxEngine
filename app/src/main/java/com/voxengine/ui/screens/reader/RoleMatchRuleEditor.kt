@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.*
@@ -25,6 +26,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun RoleMatchRuleEditor(
     profile: RoleProfile,
+    voices: List<com.voxengine.engine.VoiceInfo>,
     onRulesChange: (List<RoleMatchRule>) -> Unit,
     onImport: () -> Unit,
     onExport: () -> Unit
@@ -33,6 +35,8 @@ internal fun RoleMatchRuleEditor(
     var previewOpen by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf<String?>(null) }
+    var choosing by remember { mutableStateOf(false) }
     TextButton(onClick = { expanded = !expanded }) {
         Text("角色匹配规则（${profile.matchRules.size}） · ${if (expanded) "收起" else "展开"}")
     }
@@ -44,10 +48,22 @@ internal fun RoleMatchRuleEditor(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        val matches = remember(profile.matchRules, query) {
+        val roles = remember(profile.matchRules) { profile.matchRules.map { it.character }.distinct() }
+        val selected = filter?.takeIf { it in roles }
+        if (roles.isNotEmpty()) Box {
+            TextButton({ choosing = true }) { Text("筛选角色 · ${selected ?: "全部"}") }
+            DropdownMenu(choosing, { choosing = false }, Modifier.heightIn(max = 280.dp)) {
+                DropdownMenuItem({ Text("全部角色") }, { filter = null; choosing = false })
+                roles.forEach { name ->
+                    DropdownMenuItem({ Text(name) }, { filter = name; choosing = false })
+                }
+            }
+        }
+        val matches = remember(profile.matchRules, query, selected) {
             profile.matchRules.withIndex().filter { (_, rule) ->
-                rule.character.contains(query, true) || rule.pattern.contains(query, true) ||
-                    rule.notPattern.orEmpty().contains(query, true)
+                (selected == null || selected == rule.character) &&
+                    (rule.character.contains(query, true) || rule.pattern.contains(query, true) ||
+                        rule.notPattern.orEmpty().contains(query, true))
             }
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
@@ -76,7 +92,7 @@ internal fun RoleMatchRuleEditor(
         }
     }
     if (previewOpen) {
-        RulePreviewDialog(profile, onDismiss = { previewOpen = false })
+        RulePreviewDialog(profile, voices, onDismiss = { previewOpen = false })
     }
     Row {
         TextButton(onClick = onImport) { Text("导入角色与规则") }
@@ -124,7 +140,7 @@ internal fun RoleMatchRuleEditor(
 }
 
 @Composable
-private fun RulePreviewDialog(profile: RoleProfile, onDismiss: () -> Unit) {
+private fun RulePreviewDialog(profile: RoleProfile, voices: List<com.voxengine.engine.VoiceInfo>, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var report by remember(profile) { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
@@ -157,7 +173,8 @@ private fun RulePreviewDialog(profile: RoleProfile, onDismiss: () -> Unit) {
                     scope.launch {
                         try {
                             report = withContext(Dispatchers.Default) {
-                                ReaderSpeechPlanner.preview(text, profile).display(profile)
+                                val metadata = com.voxengine.reader.AttributionRoster(profile, voices).metadata
+                                ReaderSpeechPlanner.preview(text, profile, metadata).display(profile)
                             }
                         } finally {
                             running = false
@@ -172,7 +189,7 @@ private fun RulePreviewDialog(profile: RoleProfile, onDismiss: () -> Unit) {
 
 private fun SpeakerPreview.display(profile: RoleProfile): String = buildString {
     if (rows.isEmpty()) return "未检测到对白"
-    appendLine("已归属 $assigned/${rows.size} ($coverage%) · 未识别 ${rows.size - assigned} · 专属音色 $voiced")
+    appendLine("归属覆盖率 $coverage%（$assigned/${rows.size}） · 未识别 ${rows.size - assigned} · 专属音色 $voiced")
     if (ruleHits.isNotEmpty()) {
         appendLine("规则命中")
         appendLine(ruleHits.entries.joinToString("  ") { (i, count) -> "#${i + 1} × $count" })

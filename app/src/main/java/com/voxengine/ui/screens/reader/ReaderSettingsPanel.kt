@@ -56,6 +56,7 @@ internal fun ReaderSettingsPanel(
     onRulesChange: (List<com.voxengine.reader.RoleMatchRule>) -> Unit,
     onRoleImport: () -> Unit,
     onRoleExport: () -> Unit,
+    onAttribution: () -> Unit,
     synthesisOptions: com.voxengine.reader.ReaderSynthesisOptions,
     onSynthesisOptionsChange: (com.voxengine.reader.ReaderSynthesisOptions) -> Unit,
     onCacheChapters: () -> Unit,
@@ -123,6 +124,9 @@ internal fun ReaderSettingsPanel(
             Switch(checked = roleEnabled, onCheckedChange = onRoleEnabledChange)
         }
         if (roleEnabled) {
+            androidx.compose.material3.OutlinedButton(onClick = onAttribution, modifier = Modifier.fillMaxWidth()) {
+                Text("对白纠错与 AI 角色归属")
+            }
             RoleVoicePicker(
                 label = "旁白音色",
                 selectedName = roleProfile.narration.voice ?: "默认（同主音色）",
@@ -171,12 +175,12 @@ internal fun ReaderSettingsPanel(
                 onRemove = onCharacterRemove
             )
         }
-        RoleMatchRuleEditor(roleProfile, onRulesChange, onRoleImport, onRoleExport)
+        RoleMatchRuleEditor(roleProfile, voices, onRulesChange, onRoleImport, onRoleExport)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("段落上下文（MiMo）", modifier = Modifier.weight(1f))
             Switch(synthesisOptions.contextEnabled, { onSynthesisOptionsChange(synthesisOptions.copy(contextEnabled = it)) })
         }
-        Text("上下文只用于理解语气，不加入朗读正文。", style = MaterialTheme.typography.bodySmall)
+        Text("仅预设音色根据上下文推断情绪。克隆音色沿用参考录音和手动指定的风格。", style = MaterialTheme.typography.bodySmall)
         Text("提前缓冲：${synthesisOptions.bufferPages} 页", style = MaterialTheme.typography.bodySmall)
         Slider(synthesisOptions.bufferPages.toFloat(), { onSynthesisOptionsChange(synthesisOptions.copy(bufferPages = it.roundToInt())) }, valueRange = 1f..20f, steps = 18)
         Text("单次合成上限：${synthesisOptions.chunkChars} 字（角色切换处仍分段）", style = MaterialTheme.typography.bodySmall)

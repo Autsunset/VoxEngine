@@ -75,6 +75,7 @@ fun ReaderScreen(
     var panelMode by remember { mutableIntStateOf(READER_PANEL_NONE) }
     var voiceExpanded by remember { mutableStateOf(false) }
     var sleepTimerVisible by rememberSaveable(uiState.currentBook?.uri) { mutableStateOf(false) }
+    var attributionVisible by rememberSaveable(uiState.currentBook?.uri) { mutableStateOf(false) }
 
     fun toggleReaderMenu() {
         menuVisible = !menuVisible
@@ -112,6 +113,9 @@ fun ReaderScreen(
     }
 
     val book = uiState.currentBook
+    if (attributionVisible && book != null && uiState.chapters.isNotEmpty()) {
+        com.voxengine.ui.screens.reader.AttributionDialog(book.uri, uiState) { attributionVisible = false }
+    }
     if (book == null) {
         Scaffold(
             topBar = {
@@ -287,6 +291,7 @@ fun ReaderScreen(
                         onRulesChange = viewModel::setMatchRules,
                         onRoleImport = { roleImportLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
                         onRoleExport = { roleExportLauncher.launch("vox-role-rules.json") },
+                        onAttribution = { attributionVisible = true },
                         synthesisOptions = uiState.synthesisOptions,
                         onSynthesisOptionsChange = viewModel::setSynthesisOptions,
                         onCacheChapters = viewModel::cacheChapters,

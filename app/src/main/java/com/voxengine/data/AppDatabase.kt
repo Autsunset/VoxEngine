@@ -8,8 +8,9 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [VoiceEntity::class, SynthesisHistoryEntity::class, ReaderBookEntity::class, ReaderChapterEntity::class],
-    version = 5,
+    entities = [VoiceEntity::class, SynthesisHistoryEntity::class, ReaderBookEntity::class,
+        ReaderChapterEntity::class, AiChapter::class, SpeakerCorrection::class],
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -17,6 +18,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun synthesisHistoryDao(): SynthesisHistoryDao
     abstract fun readerBookDao(): ReaderBookDao
     abstract fun readerChapterDao(): ReaderChapterDao
+    abstract fun attributionDao(): AttributionDao
 
     companion object {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -75,6 +77,19 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE ai_chapters (
+                    bookUri TEXT NOT NULL, chapterIndex INTEGER NOT NULL, contentHash TEXT NOT NULL,
+                    configHash TEXT NOT NULL, results TEXT NOT NULL,
+                    PRIMARY KEY(bookUri, chapterIndex, contentHash, configHash))""")
+                db.execSQL("""CREATE TABLE speaker_corrections (
+                    bookUri TEXT NOT NULL, chapterIndex INTEGER NOT NULL, contentHash TEXT NOT NULL,
+                    turn INTEGER NOT NULL, speaker TEXT NOT NULL, quote TEXT NOT NULL,
+                    PRIMARY KEY(bookUri, chapterIndex, contentHash, turn))""")
+            }
+        }
+
         private fun addColumnIfMissing(
             db: SupportSQLiteDatabase,
             tableName: String,
@@ -107,7 +122,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "voxengine_tts_db"
                 )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
                 INSTANCE = instance
                 instance
