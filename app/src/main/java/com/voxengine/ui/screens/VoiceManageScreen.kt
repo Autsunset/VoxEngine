@@ -89,6 +89,7 @@ fun VoiceManageScreen() {
     var bookUri by rememberSaveable { mutableStateOf<String?>(null) }
     var chooseBook by remember { mutableStateOf(false) }
     var manageGroup by rememberSaveable(bookUri) { mutableStateOf(false) }
+    var collapsed by remember(bookUri) { mutableStateOf(emptySet<String>()) }
     val selected = bookUri
     val membership = if (selected == null) null else androidx.compose.runtime.key(selected) {
         remember(selected) { viewModel.bookVoices(selected) }.collectAsState(initial = null).value
@@ -269,7 +270,7 @@ fun VoiceManageScreen() {
                     Spacer(Modifier.height(8.dp))
                 }
                 // 按性别分组：男声 / 女声 / 中性 / 未分类，便于按角色挑音色。
-                val grouped = voices.groupBy { it.gender ?: "unspecified" }
+                val grouped = voices.groupBy { it.gender?.takeIf { g -> g in com.voxengine.engine.VoiceGender.ALL } ?: "unspecified" }
                 val sectionOrder = listOf(
                     com.voxengine.engine.VoiceGender.MALE to "男声",
                     com.voxengine.engine.VoiceGender.FEMALE to "女声",
@@ -280,13 +281,11 @@ fun VoiceManageScreen() {
                     val group = grouped[key]
                     if (!group.isNullOrEmpty()) {
                         item {
-                            Text(
-                                "$label（${group.size}）",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                            )
+                            TextButton(onClick = {
+                                collapsed = if (key in collapsed) collapsed - key else collapsed + key
+                            }) { Text("$label（${group.size}） · ${if (key in collapsed) "展开" else "收起"}") }
                         }
+                        if (key in collapsed) return@forEach
                         items(group) { voice ->
                             Card(modifier = Modifier.fillMaxWidth()) {
                                 Row(

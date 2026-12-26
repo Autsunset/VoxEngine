@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.voxengine.engine.VoiceInfo
+import com.voxengine.engine.VoiceGender
 import com.voxengine.reader.RoleProfile
 import com.voxengine.reader.RoleVoiceStyle
 
@@ -94,6 +95,7 @@ internal fun CharacterVoiceEditor(
 
     var expanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var collapsed by remember { mutableStateOf(emptySet<String>()) }
     TextButton(onClick = { expanded = !expanded }) {
         Text("角色音色（${roleProfile.characters.size}） · ${if (expanded) "收起" else "展开"}")
     }
@@ -106,34 +108,42 @@ internal fun CharacterVoiceEditor(
         )
     } else {
         OutlinedTextField(query, { query = it }, label = { Text("搜索角色、别名或音色") }, singleLine = true)
-        val matches = remember(roleProfile.characters, voices, query) {
+        val groups = remember(roleProfile.characters, voices, query) {
             roleProfile.characters.entries.filter { (name, style) ->
                 name.contains(query, true) || style.aliases.orEmpty().contains(query, true) ||
                     style.voice.orEmpty().contains(query, true) ||
                     voices.any { it.id == style.voice && it.name.contains(query, true) }
-            }
+            }.groupBy { (_, style) -> VoiceGender.labelOf(voices.find { it.id == style.voice }?.gender) }
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
-            items(matches, key = { it.key }) { (name, vs) ->
-                val voiceName = voices.firstOrNull { it.id == vs.voice || it.name == vs.voice }?.name
-                    ?: vs.voice ?: "默认"
-                val desc = buildString {
-                    append("音色：$voiceName")
-                    vs.style?.takeIf { it.isNotBlank() }?.let { append(" · 风格：$it") }
+            groups.forEach { (group, matches) ->
+                item {
+                    TextButton(onClick = {
+                        collapsed = if (group in collapsed) collapsed - group else collapsed + group
+                    }) { Text("$group（${matches.size}） · ${if (group in collapsed) "展开" else "收起"}") }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(name, style = MaterialTheme.typography.bodyMedium)
-                        Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (group in collapsed) return@forEach
+                items(matches, key = { it.key }) { (name, vs) ->
+                    val voiceName = voices.firstOrNull { it.id == vs.voice || it.name == vs.voice }?.name
+                        ?: vs.voice ?: "默认"
+                    val desc = buildString {
+                        append("音色：$voiceName")
+                        vs.style?.takeIf { it.isNotBlank() }?.let { append(" · 风格：$it") }
                     }
-                    IconButton(onClick = { editing = name to vs }) {
-                        Icon(Icons.Default.Edit, contentDescription = "编辑角色")
-                    }
-                    IconButton(onClick = { onRemove(name) }) {
-                        Icon(Icons.Default.Delete, contentDescription = "删除角色")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(name, style = MaterialTheme.typography.bodyMedium)
+                            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { editing = name to vs }) {
+                            Icon(Icons.Default.Edit, contentDescription = "编辑角色")
+                        }
+                        IconButton(onClick = { onRemove(name) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "删除角色")
+                        }
                     }
                 }
             }
