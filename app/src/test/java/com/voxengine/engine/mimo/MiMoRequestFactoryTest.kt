@@ -132,8 +132,19 @@ class MiMoRequestFactoryTest {
         val request = MiMoRequestFactory.build("你好。", voice, MiMoTTSClient.MODEL_CLONE, context = context)
 
         assertEquals(voice, request.audio.voice)
-        assertEquals("悲伤", request.messages[0].content)
+        assertEquals("", request.messages[0].content)
         assertEquals("你好。", request.messages[1].content)
+    }
+
+    @Test
+    fun `clone directions stay fixed when nearby emotions change`() {
+        for (style in listOf(null, "", "无", "平静")) {
+            val requests = listOf("她哭喊着。", "他怒吼。", null).map {
+                MiMoRequestFactory.build("正文。", "voice", MiMoTTSClient.MODEL_CLONE, style, context = it)
+            }
+            assertEquals(1, requests.distinct().size)
+            assertEquals(if (style == "平静") style else "", requests.first().messages.first().content)
+        }
     }
 
     @Test

@@ -120,7 +120,8 @@ class MiMoEngine(
             engineId = id,
             voiceFingerprint = if (dialect == null) resolved.voiceFingerprint else "${resolved.voiceFingerprint}:dialect-tag",
             temperature = temperature,
-            context = context
+            // Clones now ignore inferred emotion. Reuse only audio made without neighboring cues.
+            context = context.takeUnless { resolved.model == MiMoTTSClient.MODEL_CLONE }
         )
     }
 

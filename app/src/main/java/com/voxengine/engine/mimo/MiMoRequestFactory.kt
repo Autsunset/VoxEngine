@@ -36,7 +36,7 @@ internal object MiMoRequestFactory {
         val dialect = dialectTag(model, style)
         // Never send neighboring prose; exclusion prompts do not prevent audio leakage.
         val styleInstruction = style?.trim()?.takeIf { it.isNotEmpty() && it != "无" }
-            ?: context?.takeIf { it.isNotBlank() }?.let {
+            ?: context?.takeIf { model == MiMoTTSClient.MODEL_PRESET && it.isNotBlank() }?.let {
                 val sample = "${it.take(1200)}\n$text"
                 emotionCues.firstOrNull { (_, cue) -> cue.containsMatchIn(sample) }?.first
             }
