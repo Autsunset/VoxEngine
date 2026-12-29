@@ -3,6 +3,7 @@ package com.voxengine.ui.screens
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.voxengine.audio.playPreview
 import com.voxengine.data.AppDatabase
 import com.voxengine.data.SettingsRepository
 import com.voxengine.data.VoiceEntity
@@ -10,9 +11,12 @@ import com.voxengine.data.VoiceListItem
 import com.voxengine.engine.EngineRegistry
 import com.voxengine.engine.VoiceInfo
 import com.voxengine.engine.mimo.MiMoTTSClient
+import com.voxengine.util.TtsErrors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +26,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -69,23 +74,35 @@ class VoiceManageViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _previewingVoice = MutableStateFlow<String?>(null)
     val previewingVoice: StateFlow<String?> = _previewingVoice.asStateFlow()
-    private val _isPlaying = MutableStateFlow(false)
-    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+    private var previewJob: Job? = null
+
+    fun stopPreview() {
+        previewJob?.cancel()
+        previewJob = null
+        _previewingVoice.value = null
+    }
 
     fun previewVoice(voiceName: String, text: String) {
-        if (_isPlaying.value) return
-        viewModelScope.launch {
-            _previewingVoice.value = voiceName
-            _isPlaying.value = true
+        val stop = _previewingVoice.value == voiceName
+        stopPreview()
+        if (stop) return
+        _previewingVoice.value = voiceName
+        val engineId = currentEngineId.value
+        previewJob = viewModelScope.launch {
             try {
-                val engine = EngineRegistry.getActive(currentEngineId.value)
-                val result = withContext(Dispatchers.IO) { engine.synthesize(text, voiceName) }
-                playAudio(result.audioData)
-            } catch (_: Exception) {
-                // 预览失败静默，避免打断列表浏览
+                val result = withContext(Dispatchers.IO) {
+                    EngineRegistry.getActive(engineId).synthesize(text, voiceName)
+                }
+                playPreview(result.audioData)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isActive) android.widget.Toast.makeText(
+                    getApplication<Application>(), TtsErrors.friendly(e), android.widget.Toast.LENGTH_SHORT
+                ).show()
             } finally {
-                _isPlaying.value = false
-                _previewingVoice.value = null
+                // An earlier request can finish after the user already selected another voice.
+                if (isActive) _previewingVoice.value = null
             }
         }
     }
@@ -172,50 +189,5 @@ class VoiceManageViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (bookUri != null) settings.setBookVoices(bookUri, ids, true)
         count
-    }
-
-    private suspend fun playAudio(wavData: ByteArray) = withContext(Dispatchers.IO) {
-        val wav = com.voxengine.audio.AudioUtils.parseWav(wavData)
-        val sampleRate = wav.sampleRate
-        val channelCount = wav.channelCount
-        val bitsPerSample = wav.bitsPerSample
-        val pcmData = wav.pcmData
-
-        val channelConfig = when (channelCount) {
-            1 -> android.media.AudioFormat.CHANNEL_OUT_MONO
-            2 -> android.media.AudioFormat.CHANNEL_OUT_STEREO
-            else -> throw IllegalArgumentException("不支持的 WAV 声道数: $channelCount")
-        }
-        val encoding = when (bitsPerSample) {
-            8 -> android.media.AudioFormat.ENCODING_PCM_8BIT
-            16 -> android.media.AudioFormat.ENCODING_PCM_16BIT
-            else -> throw IllegalArgumentException("不支持的 WAV 位深: $bitsPerSample")
-        }
-
-        val bufferSize = android.media.AudioTrack.getMinBufferSize(sampleRate, channelConfig, encoding)
-        val track = android.media.AudioTrack.Builder()
-            .setAudioAttributes(
-                android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                android.media.AudioFormat.Builder()
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(channelConfig)
-                    .setEncoding(encoding)
-                    .build()
-            )
-            .setBufferSizeInBytes(maxOf(bufferSize, pcmData.size))
-            .setTransferMode(android.media.AudioTrack.MODE_STATIC)
-            .build()
-
-        track.write(pcmData, 0, pcmData.size)
-        track.play()
-        while (track.playState == android.media.AudioTrack.PLAYSTATE_PLAYING) {
-            kotlinx.coroutines.delay(50)
-        }
-        track.release()
     }
 }

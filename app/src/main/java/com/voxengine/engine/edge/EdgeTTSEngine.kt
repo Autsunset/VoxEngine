@@ -10,6 +10,7 @@ import com.voxengine.engine.SynthesisResult
 import com.voxengine.engine.VoiceType
 import com.voxengine.util.SpeechTextNormalizer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 class EdgeTTSEngine(
@@ -62,7 +63,7 @@ class EdgeTTSEngine(
         }
 
         val startTime = System.currentTimeMillis()
-        val wav = client.synthesize(speechText, resolvedVoice)
+        val wav = runInterruptible { client.synthesize(speechText, resolvedVoice) }
         val persisted = AudioCache.put(cacheKey, wav)
         SynthesisResult(
             audioData = wav,

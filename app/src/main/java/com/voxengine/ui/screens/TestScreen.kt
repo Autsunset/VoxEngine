@@ -1,9 +1,6 @@
 package com.voxengine.ui.screens
 
 import android.annotation.SuppressLint
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -48,7 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.voxengine.audio.AudioUtils
+import com.voxengine.audio.playPreview
 import com.voxengine.data.AppDatabase
 import com.voxengine.data.AppThemeStyle
 import com.voxengine.data.SettingsRepository
@@ -60,7 +57,8 @@ import com.voxengine.ui.components.VoxCard as Card
 import com.voxengine.ui.components.VoxScreenScaffold as Scaffold
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -100,18 +98,15 @@ fun TestScreen() {
     var selectedVoiceName by remember { mutableStateOf("冰糖") }
     var styleOverride by remember(currentEngineId) { mutableStateOf<String?>(null) }
     val selectedStyle = styleOverride ?: defaultStyle.takeUnless { it == "无" }.orEmpty()
-    var isSynthesizing by remember { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var isPaused by remember { mutableStateOf(false) }
+    var isSynthesizing by remember(activeEngine) { mutableStateOf(false) }
+    var isPlaying by remember(activeEngine) { mutableStateOf(false) }
+    var isPaused by remember(activeEngine) { mutableStateOf(false) }
     var elapsedMs by remember { mutableLongStateOf(0L) }
     var voiceExpanded by remember { mutableStateOf(false) }
     var styleExpanded by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
 
-    // 持有当前 AudioTrack 引用，用于暂停/停止
-    var currentTrack by remember { mutableStateOf<AudioTrack?>(null) }
-    // 播放协程 Job
-    var playJob by remember { mutableStateOf<Job?>(null) }
+    var playJob by remember(activeEngine) { mutableStateOf<Job?>(null) }
 
     // isConfigured 可能阻塞读 DataStore（MiMoEngine 内部 runBlocking），不能在组合期主线程同步调用；
     // 放到 IO 线程异步求值，并随 apiKey 变化重算。初值取 true 避免未配置提示闪现。
@@ -119,31 +114,13 @@ fun TestScreen() {
         value = withContext(Dispatchers.IO) { activeEngine?.isConfigured() ?: false }
     }
 
-    // 离开页面时停止播放
-    DisposableEffect(Unit) {
-        onDispose {
-            playJob?.cancel()
-            currentTrack?.let { track ->
-                try {
-                    track.stop()
-                    track.release()
-                } catch (_: Exception) {}
-            }
-            currentTrack = null
-        }
+    DisposableEffect(activeEngine) {
+        onDispose { playJob?.cancel() }
     }
 
-    // 停止播放的函数
     val stopPlayback = {
         playJob?.cancel()
         playJob = null
-        currentTrack?.let { track ->
-            try {
-                track.stop()
-                track.release()
-            } catch (_: Exception) {}
-        }
-        currentTrack = null
         isPlaying = false
         isPaused = false
         isSynthesizing = false
@@ -227,6 +204,7 @@ fun TestScreen() {
                         DropdownMenuItem(
                             text = { Text("${voice.name} - ${voice.description}") },
                             onClick = {
+                                if (voice.id != selectedVoiceId && (isPlaying || isSynthesizing)) stopPlayback()
                                 selectedVoiceId = voice.id
                                 selectedVoiceName = voice.name
                                 voiceExpanded = false
@@ -280,15 +258,19 @@ fun TestScreen() {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = {
-                    scope.launch {
+                    val requestText = text
+                    val requestVoice = selectedVoiceId
+                    val requestStyle = selectedStyle
+                    val requestSpeed = speed
+                    playJob = scope.launch {
                         isSynthesizing = true
                         statusText = "合成中..."
                         elapsedMs = 0
                         try {
                             val engine = activeEngine ?: throw IllegalStateException("未选择引擎")
-                            val styleParam = selectedStyle.ifBlank { null }?.takeIf { it != "无" }
+                            val styleParam = requestStyle.ifBlank { null }?.takeIf { it != "无" }
                             val result = withContext(Dispatchers.IO) {
-                                engine.synthesize(text, selectedVoiceId, styleParam)
+                                engine.synthesize(requestText, requestVoice, styleParam)
                             }
                             elapsedMs = result.elapsedMs
                             isSynthesizing = false
@@ -298,28 +280,26 @@ fun TestScreen() {
 
                             db.synthesisHistoryDao().insert(
                                 SynthesisHistoryEntity(
-                                    text = text,
-                                    voice = selectedVoiceId,
-                                    style = selectedStyle.ifBlank { "无" },
-                                    speed = speed,
-                                    engineId = currentEngineId
+                                    text = requestText,
+                                    voice = requestVoice,
+                                    style = requestStyle.ifBlank { "无" },
+                                    speed = requestSpeed,
+                                    engineId = engine.id
                                 )
                             )
 
-                            playJob = scope.launch(Dispatchers.IO) {
-                                playAudioWithControl(result.audioData, speed) { track ->
-                                    currentTrack = track
-                                }
-                            }
-                            playJob?.join()
-                            if (isPlaying) statusText = "播放完成"
+                            playPreview(result.audioData, requestSpeed) { isPaused }
+                            statusText = "播放完成"
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
-                            statusText = "错误: ${com.voxengine.util.TtsErrors.friendly(e)}"
+                            if (isActive) statusText = "错误: ${com.voxengine.util.TtsErrors.friendly(e)}"
                         } finally {
-                            currentTrack = null
-                            isSynthesizing = false
-                            isPlaying = false
-                            isPaused = false
+                            if (isActive) {
+                                isSynthesizing = false
+                                isPlaying = false
+                                isPaused = false
+                            }
                         }
                     }
                 },
@@ -336,17 +316,8 @@ fun TestScreen() {
             if (isPlaying) {
                 OutlinedButton(
                     onClick = {
-                        currentTrack?.let { track ->
-                            if (isPaused) {
-                                track.play()
-                                isPaused = false
-                                statusText = "播放中..."
-                            } else {
-                                track.pause()
-                                isPaused = true
-                                statusText = "已暂停"
-                            }
-                        }
+                        isPaused = !isPaused
+                        statusText = if (isPaused) "已暂停" else "播放中..."
                     }
                 ) {
                     Text(if (isPaused) "继续" else "暂停")
@@ -401,6 +372,7 @@ fun TestScreen() {
                 
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable {
+                        if (isPlaying || isSynthesizing) stopPlayback()
                         text = record.text
                         selectedVoiceId = record.voice
                         selectedVoiceName = voiceDisplayName
@@ -439,60 +411,4 @@ fun TestScreen() {
         }
         }
     }
-}
-
-/**
- * 播放音频，通过回调暴露 AudioTrack 引用以便外部暂停/停止
- */
-private suspend fun playAudioWithControl(
-    wavData: ByteArray,
-    speed: Float = 1.0f,
-    onTrackReady: (AudioTrack) -> Unit
-) = withContext(Dispatchers.IO) {
-    val wav = AudioUtils.parseWav(wavData)
-    val sampleRate = wav.sampleRate
-    val channelCount = wav.channelCount
-    val bitsPerSample = wav.bitsPerSample
-    val pcmData = wav.pcmData
-
-    val channelConfig = when (channelCount) {
-        1 -> AudioFormat.CHANNEL_OUT_MONO
-        2 -> AudioFormat.CHANNEL_OUT_STEREO
-        else -> throw IllegalArgumentException("不支持的 WAV 声道数: $channelCount")
-    }
-    val encoding = when (bitsPerSample) {
-        8 -> AudioFormat.ENCODING_PCM_8BIT
-        16 -> AudioFormat.ENCODING_PCM_16BIT
-        else -> throw IllegalArgumentException("不支持的 WAV 位深: $bitsPerSample")
-    }
-
-    val bufferSize = AudioTrack.getMinBufferSize(sampleRate, channelConfig, encoding)
-    val track = AudioTrack.Builder()
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-        )
-        .setAudioFormat(
-            AudioFormat.Builder()
-                .setSampleRate(sampleRate)
-                .setChannelMask(channelConfig)
-                .setEncoding(encoding)
-                .build()
-        )
-        .setBufferSizeInBytes(maxOf(bufferSize, pcmData.size))
-        .setTransferMode(AudioTrack.MODE_STATIC)
-        .build()
-
-    track.write(pcmData, 0, pcmData.size)
-    if (speed > 0f && kotlin.math.abs(speed - 1.0f) > 0.01f) {
-        runCatching { track.playbackParams = track.playbackParams.setSpeed(speed) }
-    }
-    track.play()
-    onTrackReady(track) // 暴露 track 引用
-    while (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-        delay(50)
-    }
-    track.release()
 }

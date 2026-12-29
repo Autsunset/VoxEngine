@@ -6,13 +6,18 @@ import com.google.gson.Gson
 import com.voxengine.engine.mimo.model.TTSResponse
 import com.voxengine.util.LogManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 
 class MiMoTTSClient(
     private var baseUrl: String = "https://api.xiaomimimo.com",
@@ -75,19 +80,7 @@ class MiMoTTSClient(
             .post(json.toRequestBody("application/json".toMediaType()))
             .build()
 
-        val ttsResponse = client.newCall(httpRequest).execute().use { response ->
-            val responseBody = response.body ?: throw Exception("Empty response")
-            if (!response.isSuccessful) {
-                val message = "API error ${response.code}: ${responseBody.string()}"
-                // 429 限流与 5xx 服务端错误是瞬时的，抛 IOException 让 RetryPolicy 退避重试；
-                // 其余 4xx（鉴权/参数错误）不可重试，抛普通异常避免空转。
-                if (response.code == 429 || response.code in 500..599) throw IOException(message)
-                throw Exception(message)
-            }
-            // 成功分支流式解析：响应 JSON 内嵌 base64 音频，先 string() 会平白多一份完整拷贝
-            gson.fromJson(responseBody.charStream(), TTSResponse::class.java)
-                ?: throw Exception("Empty response")
-        }
+        val ttsResponse = requestAudio(client.newCall(httpRequest))
         val audioBase64 = ttsResponse.choices.firstOrNull()?.message?.audio?.data
             ?: throw Exception("No audio data in response")
 
@@ -99,6 +92,31 @@ class MiMoTTSClient(
             format = "wav",
             elapsedMs = elapsed
         )
+    }
+
+    private suspend fun requestAudio(call: Call): TTSResponse = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
+
+            override fun onResponse(call: Call, response: Response) {
+                continuation.resumeWith(runCatching { response.use(::parseAudio) })
+            }
+        })
+    }
+
+    private fun parseAudio(response: Response): TTSResponse {
+        val responseBody = response.body ?: throw Exception("Empty response")
+        if (!response.isSuccessful) {
+            val message = "API error ${response.code}: ${responseBody.string()}"
+            // 429 限流与 5xx 服务端错误是瞬时的，抛 IOException 让 RetryPolicy 退避重试；
+            // 其余 4xx（鉴权/参数错误）不可重试，抛普通异常避免空转。
+            if (response.code == 429 || response.code in 500..599) throw IOException(message)
+            throw Exception(message)
+        }
+        // 成功分支流式解析：响应 JSON 内嵌 base64 音频，先 string() 会平白多一份完整拷贝
+        return gson.fromJson(responseBody.charStream(), TTSResponse::class.java)
+            ?: throw Exception("Empty response")
     }
 
     data class SynthesisResult(

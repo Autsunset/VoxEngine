@@ -2,10 +2,8 @@ package com.voxengine.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.net.Uri
 import android.widget.Toast
@@ -64,7 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import com.voxengine.audio.AudioUtils
+import com.voxengine.audio.playPreview
 import com.voxengine.data.AppThemeStyle
 import com.voxengine.data.VoiceEntity
 import com.voxengine.engine.EngineRegistry
@@ -73,7 +71,7 @@ import com.voxengine.ui.theme.LocalAppThemeStyle
 import com.voxengine.ui.components.VoxCard as Card
 import com.voxengine.ui.components.VoxScreenScaffold as Scaffold
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -102,7 +100,9 @@ fun VoiceManageScreen() {
     val supportsClone by viewModel.supportsClone.collectAsState()
     val supportsDesign by viewModel.supportsDesign.collectAsState()
     val previewingVoice by viewModel.previewingVoice.collectAsState()
-    val isPlaying by viewModel.isPlaying.collectAsState()
+    DisposableEffect(currentEngineId, bookUri) {
+        onDispose { viewModel.stopPreview() }
+    }
     val activeEngineName = EngineRegistry.get(currentEngineId)?.name ?: currentEngineId
     val isGlass = LocalAppThemeStyle.current == AppThemeStyle.LIQUID_GLASS
 
@@ -249,15 +249,8 @@ fun VoiceManageScreen() {
                             Text(voice.description, style = MaterialTheme.typography.bodySmall)
                             VoiceMetaLine(gender = voice.gender, ageGroup = voice.ageGroup, tags = voice.tags)
                         }
-                        IconButton(
-                            onClick = { viewModel.previewVoice(voice.name, "你好，我是${voice.name}，这是试听。") },
-                            enabled = !isPlaying
-                        ) {
-                            if (previewingVoice == voice.name && isPlaying) {
-                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                            } else {
-                                Icon(Icons.Default.PlayArrow, "试听")
-                            }
+                        PreviewButton(voice.name, previewingVoice) {
+                            viewModel.previewVoice(voice.name, "你好，我是${voice.name}，这是试听。")
                         }
                     }
                 }
@@ -319,15 +312,8 @@ fun VoiceManageScreen() {
                                             tags = com.voxengine.engine.VoiceTags.parse(voice.tags)
                                         )
                                     }
-                                    IconButton(
-                                        onClick = { viewModel.previewVoice(voice.name, "你好，这是试听。") },
-                                        enabled = !isPlaying
-                                    ) {
-                                        if (previewingVoice == voice.name && isPlaying) {
-                                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                                        } else {
-                                            Icon(Icons.Default.PlayArrow, "试听")
-                                        }
+                                    PreviewButton(voice.name, previewingVoice) {
+                                        viewModel.previewVoice(voice.name, "你好，这是试听。")
                                     }
                                     IconButton(onClick = { editingVoice = voice }) {
                                         Icon(Icons.Default.Edit, "编辑标签")
@@ -350,7 +336,10 @@ fun VoiceManageScreen() {
                     Spacer(Modifier.height(16.dp))
                     if (supportsDesign) {
                         OutlinedButton(
-                            onClick = { showDesignDialog = true },
+                            onClick = {
+                                viewModel.stopPreview()
+                                showDesignDialog = true
+                            },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                         ) {
                             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -360,7 +349,10 @@ fun VoiceManageScreen() {
                     }
                     if (supportsClone) {
                         OutlinedButton(
-                            onClick = { showAddDialog = true },
+                            onClick = {
+                                viewModel.stopPreview()
+                                showAddDialog = true
+                            },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                         ) {
                             Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -640,8 +632,11 @@ fun DesignVoiceDialog(onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
                                         optimizeTextPreview = true
                                     )
                                 }
-                                playAudio(result.audioData)
-                            } catch (_: Exception) {
+                                playPreview(result.audioData)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Toast.makeText(context, com.voxengine.util.TtsErrors.friendly(e), Toast.LENGTH_SHORT).show()
                             } finally {
                                 isPreviewing = false
                             }
@@ -666,49 +661,12 @@ fun DesignVoiceDialog(onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
     )
 }
 
-private suspend fun playAudio(wavData: ByteArray) = withContext(Dispatchers.IO) {
-    val wav = AudioUtils.parseWav(wavData)
-    val sampleRate = wav.sampleRate
-    val channelCount = wav.channelCount
-    val bitsPerSample = wav.bitsPerSample
-    val pcmData = wav.pcmData
-
-    val channelConfig = when (channelCount) {
-        1 -> AudioFormat.CHANNEL_OUT_MONO
-        2 -> AudioFormat.CHANNEL_OUT_STEREO
-        else -> throw IllegalArgumentException("不支持的 WAV 声道数: $channelCount")
+@Composable
+private fun PreviewButton(voice: String, current: String?, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        if (voice == current) Icon(Icons.Default.Stop, "停止试听 $voice")
+        else Icon(Icons.Default.PlayArrow, "试听 $voice")
     }
-    val encoding = when (bitsPerSample) {
-        8 -> AudioFormat.ENCODING_PCM_8BIT
-        16 -> AudioFormat.ENCODING_PCM_16BIT
-        else -> throw IllegalArgumentException("不支持的 WAV 位深: $bitsPerSample")
-    }
-
-    val bufferSize = AudioTrack.getMinBufferSize(sampleRate, channelConfig, encoding)
-    val track = AudioTrack.Builder()
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-        )
-        .setAudioFormat(
-            AudioFormat.Builder()
-                .setSampleRate(sampleRate)
-                .setChannelMask(channelConfig)
-                .setEncoding(encoding)
-                .build()
-        )
-        .setBufferSizeInBytes(maxOf(bufferSize, pcmData.size))
-        .setTransferMode(AudioTrack.MODE_STATIC)
-        .build()
-
-    track.write(pcmData, 0, pcmData.size)
-    track.play()
-    while (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-        delay(50)
-    }
-    track.release()
 }
 
 private fun encodeWav(pcmData: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
