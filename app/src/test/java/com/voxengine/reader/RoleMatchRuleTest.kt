@@ -46,8 +46,27 @@ class RoleMatchRuleTest {
             "秦轩问道：“去哪？”\n石毅答道：“城里。”\n***\n“何时？”" to listOf("秦轩", "石毅", null),
             "秦轩说道：“走吧。”众人齐声喊道：“好！”" to listOf("秦轩", null),
             "“冷吗？”\n秦轩答道：“还好。”" to listOf(null, "秦轩"),
+            "“其实。”秦轩清了下嗓子，开口说道：“还有一个办法。”" to listOf("秦轩", "秦轩"),
+            "“不过，”石毅接着说：“再等等。”" to listOf("石毅", "石毅"),
+            "“说完了。”说完，她看向秦轩：“走吧。”" to listOf(null, null),
+            "“不服气？”石毅笑道：“你宗？呸！”" to listOf(null, "石毅"),
+            "“池水”\n“启明仙帝”\n“登仙令？”\n“你好”" to listOf(null),
+            "“站住”\n“师父”\n“再等等”\n“Stop”" to listOf(null, null, null, null),
+            "秦轩说：\n“池水”" to listOf("秦轩"),
+            "“池水”\n石毅说道。" to listOf("石毅"),
         )
         cases.forEach { (text, expected) -> assertEquals(text, expected, speakers(text)) }
+    }
+
+    @Test fun longMonologuesContinueButShortRepliesAndSceneBreaksDoNot() {
+        val paragraph = "“${"他解释了事情经过。".repeat(8)}”"
+        val lecture = "秦轩说道：" + List(32) { paragraph }.joinToString("\n")
+        assertEquals(List(32) { "秦轩" }, speakers(lecture))
+        assertEquals(listOf("秦轩", null), speakers("秦轩说道：$paragraph\n“真的吗？”"))
+        assertEquals(listOf("秦轩", null), speakers("秦轩说道：$paragraph\n\n$paragraph"))
+        val thoughts = ReaderSpeechPlanner.preview("“我所思，我所念，我所求……”\n“不，我在瞎想什么呢！”\n秦轩暗自思忖：“是谁？”", cast)
+        assertTrue(thoughts.rows.all { it.second.kind == DialogueKind.Thought })
+        assertEquals("秦轩", thoughts.rows.last().second.speaker)
     }
 
     @Test fun exclusionsUseTheSameContextAndPreserveRulePriority() {

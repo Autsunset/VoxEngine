@@ -35,7 +35,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.voxengine.engine.VoiceInfo
-import com.voxengine.reader.DialogueKind
+import com.voxengine.reader.RoleGroup
 import com.voxengine.reader.RoleProfile
 import com.voxengine.reader.TxtChapter
 import kotlin.math.roundToInt
@@ -125,7 +125,7 @@ internal fun ReaderBottomMenu(
     onNarrationStyleChange: (String) -> Unit,
     onDialogueVoiceChange: (VoiceInfo?) -> Unit,
     onDialogueStyleChange: (String) -> Unit,
-    onFallbackVoiceChange: (DialogueKind, VoiceInfo?) -> Unit,
+    onGroupChange: (RoleGroup) -> Unit,
     onCharacterSave: (String, String, String, String) -> Unit,
     onCharacterRemove: (String) -> Unit,
     onRulesChange: (List<com.voxengine.reader.RoleMatchRule>) -> Unit,
@@ -200,7 +200,7 @@ internal fun ReaderBottomMenu(
                     roleProfile = roleProfile,
                     onNarrationVoiceChange = onNarrationVoiceChange,
                     onNarrationStyleChange = onNarrationStyleChange,
-                    onFallbackVoiceChange = onFallbackVoiceChange,
+                    onGroupChange = onGroupChange,
                     onDialogueVoiceChange = onDialogueVoiceChange,
                     onDialogueStyleChange = onDialogueStyleChange,
                     onCharacterSave = onCharacterSave,

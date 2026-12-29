@@ -76,7 +76,7 @@ internal object AttributionClient {
                 val content = reply.getAsJsonArray("choices")[0].asJsonObject
                     .getAsJsonObject("message").getAsJsonPrimitive("content")
                 require(content.isString)
-                return AttributionJson.parse(content.asString, prompt.turns, prompt.candidates)
+                return AttributionJson.parse(content.asString, prompt.turns, prompt.candidates, prompt.groups)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AttributionFailure) {

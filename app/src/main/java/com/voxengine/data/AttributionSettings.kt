@@ -17,6 +17,7 @@ data class AttributionSettings(
     val threshold: Float = 0.6f,
     val maxChars: Int = 16000,
     val hasKey: Boolean = false,
+    val groupThreshold: Float = 0.4f,
 )
 
 // The ciphertext is stored atomically with the endpoint. Bind it to that endpoint as well.

@@ -11,7 +11,12 @@ object SpeechTextNormalizer {
     )
     private val quoteWrappers = wrapperPairs.keys + wrapperPairs.values
 
-    fun normalize(text: String): String {
+    fun normalize(text: String): String = normalize(text, preserveReferences = false)
+
+    /** Keep titles distinguishable from real quotes until the reader has assigned roles. */
+    internal fun forAttribution(text: String): String = normalize(text, preserveReferences = true)
+
+    private fun normalize(text: String, preserveReferences: Boolean): String {
         if (text.none { it in quoteWrappers }) return text
         val normalized = StringBuilder(text.length)
         var index = 0
@@ -33,9 +38,13 @@ object SpeechTextNormalizer {
 
             val inner = text.substring(index + 1, closingIndex)
             val useChineseQuotes = inner.any { it.isCjk() }
-            normalized.append(if (useChineseQuotes) '“' else '"')
-            normalized.append(inner)
-            normalized.append(if (useChineseQuotes) '”' else '"')
+            if (preserveReferences && (opening == '《' || opening == '【')) {
+                normalized.append(opening).append(inner).append(closing)
+            } else {
+                normalized.append(if (useChineseQuotes) '“' else '"')
+                normalized.append(inner)
+                normalized.append(if (useChineseQuotes) '”' else '"')
+            }
             index = closingIndex + 1
         }
 

@@ -59,14 +59,12 @@ class RoleSegmenterTest {
     }
 
     @Test
-    fun bracketQuotesAreNormalizedToCurlyAndSegmented() {
-        // 【】经 normalize 后变为 “”，应被识别为对话
+    fun bracketedReferencesKeepTheirNarrationVoice() {
         val segments = RoleSegmenter.segment("旁白部分。【这是内心独白。】继续旁白。")
 
         assertEquals(3, segments.size)
-        assertEquals(SpeechRole.NARRATION, segments[0].role)
-        assertEquals(SpeechRole.DIALOGUE, segments[1].role)
-        assertEquals(SpeechRole.NARRATION, segments[2].role)
+        assertTrue(segments.all { it.role == SpeechRole.NARRATION })
+        assertEquals("旁白部分。【这是内心独白。】继续旁白。", segments.joinToString("") { it.text })
     }
 
     @Test

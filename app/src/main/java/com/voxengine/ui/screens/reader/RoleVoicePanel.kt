@@ -38,6 +38,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.voxengine.engine.VoiceInfo
 import com.voxengine.engine.VoiceGender
+import com.voxengine.engine.VoiceTags
+import com.voxengine.reader.RoleGroup
 import com.voxengine.reader.RoleProfile
 import com.voxengine.reader.RoleVoiceStyle
 
@@ -76,6 +78,62 @@ internal fun RoleVoicePicker(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun GroupVoiceEditor(profile: RoleProfile, voices: List<VoiceInfo>, onSave: (RoleGroup) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<RoleGroup?>(null) }
+    val groups = RoleGroup.slots.keys.map(profile::group)
+    TextButton(onClick = { expanded = !expanded }) {
+        Text("通用音色（${groups.count { it.voice != null }}/${groups.size}） · ${if (expanded) "收起" else "展开"}")
+    }
+    if (!expanded) return
+    Text("为无名路人和群杂选择音色或填写标签后，AI 可以使用对应分组。未设音色时沿用未识别对白。", style = MaterialTheme.typography.bodySmall)
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+        items(groups, key = { it.id }) { slot ->
+            val display = voices.find { it.id == slot.voice }?.name ?: slot.voice
+                ?: if (slot.id == RoleGroup.UNKNOWN) "跟随对话音色" else "跟随未识别对白"
+            TextButton(onClick = { editing = slot }, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("${slot.label} · $display")
+                    if (slot.tags.isNotEmpty()) Text(slot.tags.joinToString("、"), style = MaterialTheme.typography.bodySmall)
+                }
+                Icon(Icons.Default.Edit, contentDescription = "编辑通用音色")
+            }
+        }
+    }
+    editing?.let { slot ->
+        var selected by remember(slot) { mutableStateOf(slot.voice) }
+        var tags by remember(slot) { mutableStateOf(VoiceTags.join(slot.tags)) }
+        val fallback = if (slot.id == RoleGroup.UNKNOWN) "跟随对话音色" else "跟随未识别对白"
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text(slot.label) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    RoleVoicePicker(
+                        label = "音色",
+                        selectedName = voices.find { it.id == selected }?.name ?: selected ?: fallback,
+                        voices = voices,
+                        defaultLabel = fallback,
+                        onSelected = { selected = it?.id },
+                    )
+                    if (slot.isExtra) OutlinedTextField(
+                        tags, { tags = it.take(128) }, label = { Text("身份标签（如掌柜、考生）") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSave(slot.copy(voice = selected, tags = VoiceTags.parse(tags.replace('、', ',')).distinct()))
+                    editing = null
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton({ editing = null }) { Text("取消") } },
+        )
     }
 }
 

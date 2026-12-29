@@ -33,6 +33,7 @@ class SettingsRepository(private val context: Context) {
     private val aiModel = stringPreferencesKey("attribution_model")
     private val aiUnknown = booleanPreferencesKey("attribution_unknown")
     private val aiThreshold = floatPreferencesKey("attribution_threshold")
+    private val aiGroupThreshold = floatPreferencesKey("attribution_group_threshold")
     private val aiMax = intPreferencesKey("attribution_max_chars")
     private val aiKey = stringPreferencesKey("attribution_key_encrypted")
 
@@ -43,6 +44,7 @@ class SettingsRepository(private val context: Context) {
             model = prefs[aiModel].orEmpty(),
             onlyUnknown = prefs[aiUnknown] ?: true,
             threshold = prefs[aiThreshold] ?: 0.6f,
+            groupThreshold = prefs[aiGroupThreshold] ?: 0.4f,
             maxChars = prefs[aiMax] ?: 16000,
             hasKey = prefs[aiKey] != null,
         )
@@ -59,6 +61,7 @@ class SettingsRepository(private val context: Context) {
             prefs[aiModel] = config.model
             prefs[aiUnknown] = config.onlyUnknown
             prefs[aiThreshold] = config.threshold
+            prefs[aiGroupThreshold] = config.groupThreshold
             prefs[aiMax] = config.maxChars
         }
     }

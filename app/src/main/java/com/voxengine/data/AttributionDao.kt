@@ -3,6 +3,7 @@ package com.voxengine.data
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 
 @Entity(tableName = "ai_chapters", primaryKeys = ["bookUri", "chapterIndex", "contentHash", "configHash"])
@@ -22,6 +23,7 @@ data class SpeakerCorrection(
     val turn: Int,
     val speaker: String,
     val quote: String,
+    val groupId: String? = null,
 )
 
 @Dao
@@ -32,6 +34,17 @@ interface AttributionDao {
 
     @Upsert
     suspend fun save(chapter: AiChapter)
+
+    @Query("""UPDATE OR IGNORE ai_chapters SET configHash = :newConfig
+        WHERE bookUri = :book AND configHash = :oldConfig""")
+    suspend fun moveSuggestedRoster(book: String, oldConfig: String, newConfig: String)
+
+    /** Confirming the model's own suggestion keeps the other predictions for this book usable. */
+    @Transaction
+    suspend fun confirmSuggestion(correction: SpeakerCorrection, oldConfig: String, newConfig: String) {
+        correct(correction)
+        moveSuggestedRoster(correction.bookUri, oldConfig, newConfig)
+    }
 
     @Query("DELETE FROM ai_chapters WHERE bookUri = :book")
     suspend fun clearCache(book: String)

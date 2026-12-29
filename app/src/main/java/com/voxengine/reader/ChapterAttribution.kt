@@ -4,16 +4,20 @@ import com.voxengine.data.AiChapter
 import com.voxengine.data.AttributionDao
 import com.voxengine.data.AttributionSettings
 import com.voxengine.data.SpeakerCorrection
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 internal data class ChapterAssignments(
-    val manual: Map<Int, String>,
+    val manual: Map<Int, SpeakerTarget>,
     val ai: Map<Int, AiSpeaker>?,
 ) {
-    val speakers = ai.orEmpty().mapValues { it.value.name } + manual
+    val predicted = ai.orEmpty().mapNotNull { (id, result) -> result.target?.let { id to it } }.toMap()
+    val speakers = predicted + manual
 }
 
 internal data class ChapterReview(
@@ -40,15 +44,24 @@ internal class ChapterAttribution(
 ) {
     private val configHash by lazy { roster.cacheKey(config) }
     private val threshold = config.threshold.toString().toDouble()
+    private val groupThreshold = config.groupThreshold.toString().toDouble()
 
     suspend fun load(index: Int, hash: String): ChapterAssignments {
         val names = roster.profile.characters.keys
-        val manual = dao.corrections(book, index, hash)
-            .filter { it.speaker in names }.associate { it.turn to it.speaker }
+        val manual = dao.corrections(book, index, hash).mapNotNull { row ->
+            when {
+                row.speaker in names -> row.turn to SpeakerTarget(name = row.speaker)
+                row.groupId in RoleGroup.slots -> row.turn to SpeakerTarget(group = row.groupId)
+                else -> null
+            }
+        }.toMap()
         val ai = if (config.enabled) {
             dao.cached(book, index, hash, configHash)?.let { json ->
-                runCatching { AttributionJson.parse(json, null, names) }.getOrNull()
-                    ?.filterValues { it.confidence >= threshold }
+                runCatching { AttributionJson.parse(json, null, names, roster.groups.keys) }.getOrNull()
+                    ?.filterValues { result ->
+                        val minimum = if (result.group != null) groupThreshold else threshold
+                        result.confidence >= minimum && result.suggestion?.name !in roster.knownNames
+                    }
             }
         } else null
         return ChapterAssignments(manual, ai)
@@ -59,25 +72,49 @@ internal class ChapterAttribution(
         val assignments = load(index, hash)
         val preview = ReaderSpeechPlanner.preview(text, roster.profile, roster.metadata, assignments.speakers)
         val evaluation = if (assignments.manual.isEmpty()) null else {
-            val automatic = ReaderSpeechPlanner.preview(
-                text, roster.profile, roster.metadata, assignments.ai.orEmpty().mapValues { it.value.name },
-            )
-            val labels = assignments.manual.filterKeys { it in automatic.rows.indices }
+            val automatic = ReaderSpeechPlanner.preview(text, roster.profile, roster.metadata, assignments.predicted)
+                .rows.associate { (turn, decision) -> turn.ordinal to decision.target }
+            val labels = assignments.manual.filterKeys { it in automatic }
             if (labels.isEmpty()) null else SpeakerEvaluation(
                 labeled = labels.size,
-                predicted = labels.keys.count { automatic.rows[it].second.speaker != null },
-                correct = labels.count { (i, expected) -> automatic.rows[i].second.speaker == expected },
+                predicted = labels.keys.count { automatic[it] != null },
+                correct = labels.count { (i, expected) -> automatic[i] == expected },
             )
         }
         return ChapterReview(index, hash, assignments, preview, evaluation)
     }
 
-    suspend fun correct(review: ChapterReview, turn: Int, name: String?) {
-        if (name == null) {
-            dao.reset(book, review.index, review.hash, turn)
+    suspend fun correct(review: ChapterReview, turn: Int, name: String?, group: String? = null) {
+        val quote = review.preview.rows[turn].first
+        if (name == null && group == null) {
+            dao.reset(book, review.index, review.hash, quote.ordinal)
         } else {
-            require(name in roster.profile.characters)
-            dao.correct(SpeakerCorrection(book, review.index, review.hash, turn, name, review.preview.rows[turn].first.text))
+            if (group == null) {
+                require(name in roster.profile.characters)
+            } else {
+                require(name == null && group in RoleGroup.slots)
+            }
+            dao.correct(SpeakerCorrection(book, review.index, review.hash, quote.ordinal, name.orEmpty(), quote.text, group))
+        }
+    }
+
+    suspend fun confirmSuggestion(
+        review: ChapterReview,
+        turn: Int,
+        defaultVoice: String,
+        saveProfile: suspend (RoleProfile) -> Boolean,
+    ) = requests.withLock {
+        val quote = review.preview.rows[turn].first
+        val suggestion = requireNotNull(review.assignments.ai?.get(quote.ordinal)?.suggestion)
+        require(quote.ordinal !in review.assignments.manual)
+        val voice = suggestion.voice(roster.profile) ?: defaultVoice
+        val updated = roster.withSuggestedCharacter(suggestion.name, voice)
+        val newHash = withContext(Dispatchers.Default) { updated.cacheKey(config) }
+        val correction = SpeakerCorrection(book, review.index, review.hash, quote.ordinal, suggestion.name, quote.text)
+        // Finish both local writes even if the dialog closes during the preference edit.
+        withContext(NonCancellable) {
+            if (!saveProfile(updated.profile)) throw AttributionFailure("添加失败，请检查角色数量和配置大小")
+            dao.confirmSuggestion(correction, configHash, newHash)
         }
     }
 

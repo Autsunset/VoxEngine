@@ -9,6 +9,7 @@
 # Map<String,RoleVoiceStyle> references it by original name) nor its fields.
 -keep class com.voxengine.reader.RoleProfile { *; }
 -keep class com.voxengine.reader.RoleVoiceStyle { *; }
+-keep class com.voxengine.reader.RoleGroup { *; }
 -keep class com.voxengine.reader.RoleMatchRule { *; }
 -keep class com.voxengine.reader.ReaderSynthesisOptions { *; }
 

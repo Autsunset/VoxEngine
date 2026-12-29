@@ -20,6 +20,7 @@ object ReaderPlaybackPlanner {
         val character: String?,
         val text: String,
         val kind: DialogueKind = DialogueKind.Ordinary,
+        val group: String? = null,
     )
 
     fun buildPrefetchWindow(

@@ -49,4 +49,19 @@ class RoleProfileJsonTest {
         // 损坏 JSON 应回落到空档而非崩溃
         assertEquals(RoleProfile(), RoleProfileJson.parse("{not valid"))
     }
+
+    @Test fun legacySlotsAndAnonymousVoiceMetadataRoundTrip() {
+        val original = RoleProfileJson.import("""{"unknownVoice":"冰糖","crowdVoice":"苏打","thoughtVoice":"白桦"}""")
+        assertEquals("苏打", original.group(RoleGroup.CROWD).voice)
+        assertEquals("白桦", original.group(RoleGroup.THOUGHT).voice)
+        assertTrue(original.groups.isEmpty())
+        val configured = original.withGroup(RoleGroup.slots.getValue("female_old").copy(
+            voice = "茉莉", tags = listOf("掌柜", "老人"),
+        ))
+        assertEquals(configured, RoleProfileJson.import(RoleProfileJson.serialize(configured)))
+        assertEquals("冰糖", configured.groupVoice("male_child"))
+        assertTrue("茉莉" in configured.assignedVoices())
+        assertEquals(configured, RoleProfileJson.import("[]", configured))
+        assertTrue(runCatching { RoleProfileJson.import("""{"groups":[{"id":"made_up"}]}""") }.isFailure)
+    }
 }

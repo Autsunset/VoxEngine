@@ -19,11 +19,12 @@ object ReaderSpeechPlanner {
         profile: RoleProfile,
         options: ReaderSynthesisOptions,
         voices: Map<String, VoiceInfo> = emptyMap(),
-        overrides: Map<Int, String> = emptyMap(),
+        overrides: Map<Int, SpeakerTarget> = emptyMap(),
     ): List<Chunk> {
         val lines = content.lines().map { it.trim() }
         val paragraphs = lines.filter { it.isNotEmpty() }
-        val normalizedLines = lines.map(SpeechTextNormalizer::normalize)
+        val normalizedLines = if (roleEnabled) lines.map(SpeechTextNormalizer::forAttribution)
+            else lines.map(SpeechTextNormalizer::normalize)
         val chapter = if (roleEnabled) {
             attribute(normalizedLines, profile, voices, overrides).filterIndexed { i, _ -> lines[i].isNotEmpty() }
         } else null
@@ -45,7 +46,8 @@ object ReaderSpeechPlanner {
                         // Translate normalized indices back to the source paragraph for progress.
                         val start = chapterOffset + (offset.toLong() * paragraph.length / normalized.length.coerceAtLeast(1)).toInt()
                         val end = chapterOffset + ((offset + part.length).toLong() * paragraph.length / normalized.length.coerceAtLeast(1)).toInt()
-                        chunks += Chunk(index, start, end, ReaderPlaybackPlanner.RoleChunk(span.role, span.character, part, span.kind), context)
+                        val speech = ReaderPlaybackPlanner.RoleChunk(span.role, span.character, part, span.kind, span.group)
+                        chunks += Chunk(index, start, end, speech, context)
                     }
                     offset += part.length
                 }
@@ -59,12 +61,12 @@ object ReaderSpeechPlanner {
         lines: List<String>,
         profile: RoleProfile,
         voices: Map<String, VoiceInfo>,
-        overrides: Map<Int, String>,
+        overrides: Map<Int, SpeakerTarget>,
         onDecision: ((DialogueTurn, SpeakerDecision) -> Unit)? = null,
     ): List<List<RoleSegment>> {
         val aliases = profile.characters.flatMap { (name, style) ->
-            style.aliases.orEmpty().split(',', '，', '、').map { it.trim() to name }
-        }.filter { (alias, _) -> alias.isNotBlank() && alias !in profile.characters }
+            style.aliasNames().map { it to name }
+        }.filter { (alias, _) -> alias !in profile.characters }
             .distinct().groupBy({ it.first }, { it.second })
             .mapNotNull { (alias, names) -> names.singleOrNull()?.let { alias to it } }.toMap()
         return RoleSegmenter.chapter(lines, profile.characters.keys, profile.matchRules, aliases, onDecision, voices, overrides)
@@ -74,10 +76,10 @@ object ReaderSpeechPlanner {
         text: String,
         profile: RoleProfile,
         voices: Map<String, VoiceInfo> = emptyMap(),
-        overrides: Map<Int, String> = emptyMap(),
+        overrides: Map<Int, SpeakerTarget> = emptyMap(),
     ): SpeakerPreview {
         val lines = text.lineSequence().map { it.trim() }
-            .map(SpeechTextNormalizer::normalize).toList()
+            .map(SpeechTextNormalizer::forAttribution).toList()
         val rows = mutableListOf<Pair<DialogueTurn, SpeakerDecision>>()
         attribute(lines, profile, voices, overrides) { turn, decision -> rows += turn to decision }
         return SpeakerPreview.summarize(

@@ -114,7 +114,9 @@ fun ReaderScreen(
 
     val book = uiState.currentBook
     if (attributionVisible && book != null && uiState.chapters.isNotEmpty()) {
-        com.voxengine.ui.screens.reader.AttributionDialog(book.uri, uiState) { attributionVisible = false }
+        com.voxengine.ui.screens.reader.AttributionDialog(
+            book.uri, uiState, viewModel::saveSuggestedProfile,
+        ) { attributionVisible = false }
     }
     if (book == null) {
         Scaffold(
@@ -283,7 +285,7 @@ fun ReaderScreen(
                         roleProfile = uiState.roleProfile,
                         onNarrationVoiceChange = { viewModel.setNarrationVoice(it) },
                         onNarrationStyleChange = { viewModel.setNarrationStyle(it) },
-                        onFallbackVoiceChange = viewModel::setFallbackVoice,
+                        onGroupChange = viewModel::setRoleGroup,
                         onDialogueVoiceChange = { viewModel.setDialogueVoice(it) },
                         onDialogueStyleChange = { viewModel.setDialogueStyle(it) },
                         onCharacterSave = viewModel::saveCharacterVoice,

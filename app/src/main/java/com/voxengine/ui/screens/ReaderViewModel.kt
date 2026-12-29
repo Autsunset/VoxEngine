@@ -21,6 +21,8 @@ import com.voxengine.reader.ReaderChapterCache
 import com.voxengine.reader.ReaderMeasuredPageCache
 import com.voxengine.reader.ReaderPlaybackService
 import com.voxengine.reader.ReaderSleepTimer
+import com.voxengine.reader.RoleGroup
+import com.voxengine.reader.RoleProfile
 import com.voxengine.reader.TxtChapter
 import com.voxengine.reader.TxtNovelParser
 import com.voxengine.reader.TxtPage
@@ -543,15 +545,15 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
     fun setDialogueVoice(voice: com.voxengine.engine.VoiceInfo?) =
         updateRoleProfile { it.copy(dialogue = it.dialogue.copy(voice = voice?.id?.takeIf { v -> v.isNotBlank() })) }
 
-    fun setFallbackVoice(kind: com.voxengine.reader.DialogueKind, voice: com.voxengine.engine.VoiceInfo?) {
-        val id = voice?.id?.takeIf(String::isNotBlank)
-        updateRoleProfile { current ->
-            when (kind) {
-                com.voxengine.reader.DialogueKind.Ordinary -> current.copy(unknownVoice = id)
-                com.voxengine.reader.DialogueKind.Crowd -> current.copy(crowdVoice = id)
-                com.voxengine.reader.DialogueKind.Thought -> current.copy(thoughtVoice = id)
-            }
-        }
+    fun setRoleGroup(slot: RoleGroup) = updateRoleProfile { it.withGroup(slot) }
+
+    internal suspend fun saveSuggestedProfile(bookUri: String, original: RoleProfile, updated: RoleProfile): Boolean {
+        val state = _uiState.value
+        if (state.currentBook?.uri != bookUri || state.roleProfile != original) return false
+        val json = checkedProfileJson(updated) ?: return false
+        settings.updateReaderRoleProfileForBook(bookUri, json)
+        _uiState.update { if (it.currentBook?.uri == bookUri) it.copy(roleProfile = updated) else it }
+        return true
     }
 
     fun setDialogueStyle(style: String) =
@@ -618,13 +620,18 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
         }.onFailure { error -> _uiState.update { it.copy(statusText = "导出失败：${error.message}") } }
     }
 
-    private fun updateRoleProfile(transform: (com.voxengine.reader.RoleProfile) -> com.voxengine.reader.RoleProfile) {
-        val updated = transform(_uiState.value.roleProfile)
+    private fun checkedProfileJson(updated: RoleProfile): String? {
         val json = com.voxengine.reader.RoleProfileJson.serialize(updated)
         if (updated.characters.size > 500 || json.toByteArray().size > 1_000_000) {
             _uiState.update { it.copy(statusText = "角色超过 500 个或配置文件过大") }
-            return
+            return null
         }
+        return json
+    }
+
+    private fun updateRoleProfile(transform: (RoleProfile) -> RoleProfile) {
+        val updated = transform(_uiState.value.roleProfile)
+        val json = checkedProfileJson(updated) ?: return
         _uiState.update { it.copy(roleProfile = updated) }
         val bookUri = _uiState.value.currentBook?.uri ?: return
         viewModelScope.launch { settings.updateReaderRoleProfileForBook(bookUri, json) }

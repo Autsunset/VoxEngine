@@ -10,11 +10,12 @@ data class RoleSegment(
     val character: String?,
     val text: String,
     val kind: DialogueKind = DialogueKind.Ordinary,
+    val group: String? = null,
 )
 
 object RoleSegmenter {
-    private const val OPEN_QUOTES = "“「『‘\""
-    private const val CLOSE_QUOTES = "”」』’\""
+    private const val OPEN_QUOTES = "“「『‘\"《【"
+    private const val CLOSE_QUOTES = "”」』’\"》】"
 
     private val openings = OPEN_QUOTES.toCharArray()
 
@@ -24,7 +25,7 @@ object RoleSegmenter {
         matchRules: List<RoleMatchRule> = emptyList(),
         aliases: Map<String, String> = emptyMap()
     ): List<RoleSegment> = chapter(
-        listOf(SpeechTextNormalizer.normalize(text)), configuredNames, matchRules, aliases
+        listOf(SpeechTextNormalizer.forAttribution(text)), configuredNames, matchRules, aliases
     ).single()
 
     internal fun chapter(
@@ -34,7 +35,7 @@ object RoleSegmenter {
         aliases: Map<String, String>,
         onDecision: ((DialogueTurn, SpeakerDecision) -> Unit)? = null,
         voices: Map<String, com.voxengine.engine.VoiceInfo> = emptyMap(),
-        overrides: Map<Int, String> = emptyMap(),
+        overrides: Map<Int, SpeakerTarget> = emptyMap(),
     ): List<List<RoleSegment>> {
         val rules = matchRules.mapIndexedNotNull { i, rule ->
             if (!rule.enabled || rule.character !in configuredNames) return@mapIndexedNotNull null
@@ -43,29 +44,53 @@ object RoleSegmenter {
         }
         val names = aliases + configuredNames.associateWith { it }
         val turns = mutableListOf<DialogueTurn>()
+        var ordinal = 0
         var close: Char? = null
         val paragraphs = lines.mapIndexed { index, line ->
-            buildList {
+            buildList<RoleSegment> {
                 fun append(start: Int, end: Int, role: SpeechRole) {
                     val text = line.substring(start, end).trim()
-                    if (!SpeechTextNormalizer.hasSpeakableContent(text)) return
+                    if (!SpeechTextNormalizer.hasSpeakableContent(text)) {
+                        if (role == SpeechRole.NARRATION && text.isNotEmpty() && isNotEmpty()) {
+                            val previous = last()
+                            if (previous.role == SpeechRole.NARRATION) {
+                                set(lastIndex, previous.copy(text = previous.text + text))
+                            }
+                        }
+                        return
+                    }
                     if (role == SpeechRole.DIALOGUE) {
-                        turns += DialogueTurn(index, start, end, text)
+                        // Count legacy quote positions even when a title now goes to narration.
+                        val id = ordinal++
+                        val reference = close == null && (text.first() in "《【" ||
+                            (text.first() in OPEN_QUOTES && text.last() in CLOSE_QUOTES &&
+                                DialogueCues.isReference(line, start, end, lines.getOrNull(index - 1), lines.getOrNull(index + 1))))
+                        if (reference && id !in overrides) {
+                            add(RoleSegment(SpeechRole.NARRATION, null, text))
+                            return
+                        }
+                        turns += DialogueTurn(index, start, end, text, ordinal = id)
                     }
                     add(RoleSegment(role, null, text))
                 }
                 var cursor = 0
+                var searchFrom = 0
                 while (cursor < line.length) {
                     val continuing = close != null
-                    val start = if (continuing) cursor else line.indexOfAny(openings, cursor)
+                    val start = if (continuing) cursor else line.indexOfAny(openings, searchFrom)
                     if (start < 0) {
                         append(cursor, line.length, SpeechRole.NARRATION)
                         break
                     }
-                    append(cursor, start, SpeechRole.NARRATION)
                     val closing = close ?: CLOSE_QUOTES[OPEN_QUOTES.indexOf(line[start])]
                     val end = line.indexOf(closing, if (continuing) start else start + 1)
+                    if (end < 0 && closing in "》】") {
+                        searchFrom = start + 1
+                        continue
+                    }
+                    append(cursor, start, SpeechRole.NARRATION)
                     cursor = if (end == -1) line.length else end + 1
+                    searchFrom = cursor
                     append(start, cursor, SpeechRole.DIALOGUE)
                     close = if (end < 0 && (continuing || continues(lines, index, closing))) closing else null
                 }
@@ -77,9 +102,11 @@ object RoleSegmenter {
             spans.map { span ->
                 if (span.role == SpeechRole.NARRATION) span else {
                     val decision = decisions[index]
-                    onDecision?.invoke(turns[index], decision)
+                    val turn = turns[index]
+                    onDecision?.invoke(turn, decision)
                     index++
-                    span.copy(character = decision.speaker, kind = decision.kind)
+                    if (turn.soundEffect && decision.target == null) span.copy(role = SpeechRole.NARRATION)
+                    else span.copy(character = decision.speaker, kind = decision.kind, group = decision.group)
                 }
             }
         }
@@ -90,7 +117,7 @@ object RoleSegmenter {
             if (lines[i].isBlank()) break
             for (ch in lines[i]) {
                 if (ch == closing) return true
-                if (ch in OPEN_QUOTES) return false
+                if (ch in OPEN_QUOTES && ch !in "《【") return false
             }
         }
         return false

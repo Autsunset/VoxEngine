@@ -26,7 +26,12 @@ import kotlin.math.roundToInt
 private data class Estimate(val chapters: IntRange, val calls: Int, val chars: Long)
 
 @Composable
-internal fun AttributionDialog(book: String, state: ReaderUiState, dismiss: () -> Unit) {
+internal fun AttributionDialog(
+    book: String,
+    state: ReaderUiState,
+    saveProfile: suspend (String, RoleProfile, RoleProfile) -> Boolean,
+    dismiss: () -> Unit,
+) {
     val context = LocalContext.current
     val settings = remember { SettingsRepository(context) }
     val config by settings.attribution.collectAsState(initial = null)
@@ -39,14 +44,14 @@ internal fun AttributionDialog(book: String, state: ReaderUiState, dismiss: () -
     val current = chapters.getOrNull(chapter) ?: return
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
-    var message by remember { mutableStateOf("") }
+    var message by remember(book, chapter, current) { mutableStateOf("") }
     var estimate by remember(service) { mutableStateOf<Estimate?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var review by remember(service, chapter, current) { mutableStateOf<ChapterReview?>(null) }
     var edit by remember(chapter) { mutableStateOf<Int?>(null) }
     var expanded by remember { mutableStateOf(true) }
     val busy = job != null
-    DisposableEffect(service) {
+    DisposableEffect(book, saved) {
         onDispose { job?.cancel() }
     }
     LaunchedEffect(service, chapter, current, revision) {
@@ -80,7 +85,9 @@ internal fun AttributionDialog(book: String, state: ReaderUiState, dismiss: () -
     }
 
     fun prepare(indices: IntRange) = launchTask {
-        if (roster.profile.characters.isEmpty()) throw AttributionFailure("请先添加角色音色")
+        if (roster.profile.characters.isEmpty() && roster.groups.isEmpty()) {
+            throw AttributionFailure("请先添加角色或配置群演音色")
+        }
         if (saved.model.isBlank() || !saved.hasKey) throw AttributionFailure("请在设置中填写模型和 AI API Key")
         var chars = 0L
         var calls = 0
@@ -128,7 +135,9 @@ internal fun AttributionDialog(book: String, state: ReaderUiState, dismiss: () -
                         addProperty("contentHash", item.contentHash)
                         addProperty("i", item.turn)
                         addProperty("quote", item.quote)
-                        addProperty("speaker", item.speaker)
+                        addProperty("speaker", item.speaker.takeIf { item.groupId == null })
+                        item.groupId?.let { addProperty("group", it) }
+                        addProperty("source", if (item.groupId == null) "manual" else "manual_group")
                     })
                 }
                 requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use {
@@ -162,12 +171,15 @@ internal fun AttributionDialog(book: String, state: ReaderUiState, dismiss: () -
                     val data = review
                     if (data != null) {
                         val manual = data.assignments.manual
-                        val assigned = data.assignments.ai.orEmpty().keys.count { it !in manual }
-                        val total = data.preview.rows.size
+                        val assigned = data.assignments.predicted.keys.count { it !in manual }
+                        val total = data.preview.dialogueCount
                         TextButton({ expanded = !expanded }) {
                             Text("AI 归属 $assigned/$total · 人工 ${manual.size} · ${if (expanded) "收起" else "展开"}")
                         }
                         Text("总覆盖率 ${data.preview.coverage}% · 点击对白修改，重新开始朗读后生效。", style = MaterialTheme.typography.bodySmall)
+                        val named = data.preview.rows.count { it.second.speaker != null }
+                        val extras = data.preview.rows.count { it.second.group != null }
+                        Text("具名 $named · 通用 $extras · 未识别 ${total - named - extras}", style = MaterialTheme.typography.bodySmall)
                         data.evaluation?.let { score ->
                             val precision = score.precision?.let { "$it%" } ?: "—"
                             Text("本章人工样本 ${score.labeled} 条 · 自动归属精确率 $precision · 召回率 ${score.recall}% · F1 ${score.f1}%",
@@ -187,18 +199,39 @@ internal fun AttributionDialog(book: String, state: ReaderUiState, dismiss: () -
                 val data = review
                 if (expanded && data != null) {
                     itemsIndexed(data.preview.rows) { i, (turn, decision) ->
-                        val ai = data.assignments.ai?.get(i)
+                        val ai = data.assignments.ai?.get(turn.ordinal)
+                        val manual = turn.ordinal in data.assignments.manual
+                        val label = decision.speaker ?: decision.group?.let { roster.profile.group(it).label }
+                            ?: when (decision.kind) {
+                                DialogueKind.Crowd -> "群杂"
+                                DialogueKind.Thought -> "心声"
+                                DialogueKind.Ordinary -> if (turn.soundEffect) "拟声" else "未识别"
+                            }
                         val source = when {
-                            i in data.assignments.manual -> "人工"
-                            ai != null -> "AI ${(ai.confidence * 100).roundToInt()}%"
+                            manual -> "人工"
+                            ai?.target != null -> "AI ${(ai.confidence * 100).roundToInt()}%"
                             decision.ruleIndex != null -> "规则 #${decision.ruleIndex + 1}"
                             decision.inferred -> "双人轮替"
+                            decision.continuation -> "续句"
                             decision.speaker != null -> "旁白线索"
                             else -> "兜底"
                         }
                         Column(Modifier.fillMaxWidth().clickable(enabled = !busy) { edit = i }.padding(vertical = 6.dp)) {
                             Text(turn.text)
-                            Text("→ ${decision.speaker ?: "未识别"} · $source", color = MaterialTheme.colorScheme.primary)
+                            Text("→ $label · $source", color = MaterialTheme.colorScheme.primary)
+                        }
+                        if (!manual) ai?.suggestion?.let { suggestion ->
+                            val voice = suggestion.voice(roster.profile) ?: state.selectedVoiceId
+                            val display = state.voices.find { it.id == voice }?.name ?: voice
+                            Text("建议新增角色：${suggestion.label}（${(ai.confidence * 100).roundToInt()}%）")
+                            TextButton(enabled = !busy, onClick = {
+                                launchTask {
+                                    service.confirmSuggestion(data, i, state.selectedVoiceId) { updated ->
+                                        saveProfile(book, roster.profile, updated)
+                                    }
+                                    message = "已创建 ${suggestion.name} · $display"
+                                }
+                            }) { Text("创建并绑定 $display") }
                         }
                     }
                 }
@@ -213,11 +246,12 @@ internal fun AttributionDialog(book: String, state: ReaderUiState, dismiss: () -
     val turn = edit
     if (turn != null && data != null) {
         var query by remember { mutableStateOf("") }
-        fun select(name: String?) {
+        fun select(name: String?, slot: RoleGroup? = null) {
             edit = null
             launchTask {
-                service.correct(data, turn, name)
-                message = if (name == null) "已恢复自动归属" else "已标注为 $name"
+                service.correct(data, turn, name, slot?.id)
+                val label = name ?: slot?.label
+                message = if (label == null) "已恢复自动归属" else "已标注为 $label"
             }
         }
         AlertDialog(
@@ -226,9 +260,18 @@ internal fun AttributionDialog(book: String, state: ReaderUiState, dismiss: () -
             text = {
                 Column {
                     Text(data.preview.rows[turn].first.text, maxLines = 4)
-                    OutlinedTextField(query, { query = it }, label = { Text("查找角色或别名") }, singleLine = true)
+                    var showGroups by remember { mutableStateOf(data.preview.rows[turn].second.group != null) }
+                    Row {
+                        TextButton({ showGroups = false }, enabled = showGroups) { Text("具名角色") }
+                        TextButton({ showGroups = true }, enabled = !showGroups) { Text("通用音色") }
+                    }
+                    OutlinedTextField(query, { query = it }, label = { Text("查找角色、别名或通用音色") }, singleLine = true)
                     LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                        items(roster.profile.characters.filter { (name, style) ->
+                        if (showGroups) items(RoleGroup.slots.keys.map(roster.profile::group).filter { slot ->
+                            slot.label.contains(query, true) || slot.tags.any { it.contains(query, true) }
+                        }) { slot ->
+                            TextButton({ select(null, slot) }) { Text("${slot.label} · ${slot.voice ?: "默认"}") }
+                        } else items(roster.profile.characters.filter { (name, style) ->
                             name.contains(query, true) || style.aliases.orEmpty().contains(query, true)
                         }.keys.toList()) { name ->
                             TextButton({ select(name) }) { Text("$name · ${roster.profile.characters[name]?.voice ?: "默认"}") }

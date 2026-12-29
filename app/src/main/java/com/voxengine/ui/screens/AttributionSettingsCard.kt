@@ -48,6 +48,7 @@ internal fun AttributionSettingsCard(settings: SettingsRepository) {
                 var key by remember { mutableStateOf("") }
                 var onlyUnknown by remember(config.onlyUnknown) { mutableStateOf(config.onlyUnknown) }
                 var threshold by remember(config.threshold) { mutableFloatStateOf(config.threshold) }
+                var groupThreshold by remember(config.groupThreshold) { mutableFloatStateOf(config.groupThreshold) }
                 var maxChars by remember(config.maxChars) { mutableStateOf(config.maxChars.toString()) }
                 val endpoint = AttributionClient.endpoint(url)
                 val limit = maxChars.toIntOrNull()
@@ -63,15 +64,17 @@ internal fun AttributionSettingsCard(settings: SettingsRepository) {
                     Text("只处理未归属的句子", Modifier.weight(1f))
                     Switch(onlyUnknown, { onlyUnknown = it })
                 }
-                Text("最低置信度 ${(threshold * 100).roundToInt()}%")
+                Text("具名角色最低置信度 ${(threshold * 100).roundToInt()}%")
                 Slider(threshold, { threshold = (it * 100).roundToInt() / 100f }, steps = 99)
+                Text("群演最低置信度 ${(groupThreshold * 100).roundToInt()}%")
+                Slider(groupThreshold, { groupThreshold = (it * 100).roundToInt() / 100f }, steps = 99)
                 OutlinedTextField(maxChars, { maxChars = it }, label = { Text("单次最大字符数（1000–100000）") },
                     isError = limit == null || limit !in 1000..100000, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row {
                     Button(enabled = !saving && endpoint != null && model.isNotBlank() &&
                         limit != null && limit in 1000..100000, onClick = {
                         val updated = config.copy(baseUrl = url.trim(), model = model.trim(), onlyUnknown = onlyUnknown,
-                            threshold = threshold, maxChars = maxChars.toInt())
+                            threshold = threshold, groupThreshold = groupThreshold, maxChars = maxChars.toInt())
                         saving = true
                         scope.launch {
                             status = saveSettings(settings, updated, key.takeIf { it.isNotBlank() })

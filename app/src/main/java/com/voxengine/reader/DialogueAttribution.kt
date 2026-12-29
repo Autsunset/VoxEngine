@@ -14,12 +14,9 @@ internal data class DialogueTurn(
     val thought: Boolean = false,
     val locked: Boolean = false,
     val sceneStart: Boolean = false,
+    val ordinal: Int = 0,
 ) {
-    val soundEffect = soundPattern.matches(text)
-
-    companion object {
-        private val soundPattern = Regex("""^[“「『‘"]?(?:砰|啪|咚|轰|哐|咔嚓|哗啦|噗通|叮咚)+[！!。…—]*[”」』’"]?$""")
-    }
+    val soundEffect = DialogueCues.isSound(text)
 }
 
 internal class DialoguePattern(pattern: String, notPattern: String?) {
@@ -55,7 +52,14 @@ internal data class SpeakerDecision(
     val inferred: Boolean = false,
     val continuation: Boolean = false,
     val kind: DialogueKind = DialogueKind.Ordinary,
-)
+    val group: String? = null,
+) {
+    val target: SpeakerTarget? get() = when {
+        speaker != null -> SpeakerTarget(name = speaker)
+        group != null -> SpeakerTarget(group = group)
+        else -> null
+    }
+}
 
 /** One pass per chapter. Ranges refer to the original input, never to synthesized text. */
 internal class DialogueAttribution(
@@ -66,7 +70,7 @@ internal class DialogueAttribution(
     private val speech = Regex(
         """(?:说[道着]?|问道?|答道?|喊道?|叫道?|骂道?|吼道?|喝道|笑道|怒道|道|开口|心想|想道|暗道|心道)[，,：:\s]*$"""
     )
-    private val thought = Regex("""(?:心想|心道|暗道|想道)[，,：:\s]*$""")
+    private val thought = DialogueCues.thoughtCue
     private val action = Regex("""(?:苦笑|点头|摇头|叹气|皱眉)[：:]$""")
     private val listener = Regex("""(?:对着?|向着?|朝着?|听到|听见|看着|望着|盯着|冲着?|跟|给)\s*$""")
     private val voice = Regex("""^的.{0,8}(?:声音|嗓音|声线).{0,16}(?:传来|响起|响了起来)""")
@@ -83,7 +87,7 @@ internal class DialogueAttribution(
     fun resolve(
         lines: List<String>,
         turns: List<DialogueTurn>,
-        overrides: Map<Int, String> = emptyMap(),
+        overrides: Map<Int, SpeakerTarget> = emptyMap(),
     ): List<SpeakerDecision> {
         var older: String? = null
         var last: String? = null
@@ -124,7 +128,8 @@ internal class DialogueAttribution(
                 prev.end == previousLine.length && prev.text.isNotEmpty() && prev.text.last() !in closing &&
                 turn.text.isNotEmpty() && turn.text.first() !in opening
             val kind = when {
-                turn.thought || thought.containsMatchIn(prefix) || thought.containsMatchIn(suffix) ->
+                turn.thought || thought.containsMatchIn(prefix) || thought.containsMatchIn(suffix) ||
+                    (DialogueCues.isThought(turn.text) && !speech.containsMatchIn(prefix) && !speech.containsMatchIn(suffix)) ->
                     DialogueKind.Thought
                 crowd.containsMatchIn(prefix) || crowd.containsMatchIn(suffix) -> DialogueKind.Crowd
                 continues -> previousDecision?.kind ?: DialogueKind.Ordinary
@@ -136,16 +141,27 @@ internal class DialogueAttribution(
                 guesses = 0
                 participants.clear()
             }
-            val explicit = if (turn.locked) null else overrides[i]?.let { SpeakerDecision(it) }
-                ?: matchRule(preceding, following)
+            val override = overrides[turn.ordinal]
+            val explicit = when {
+                turn.locked -> null
+                override != null -> SpeakerDecision(override.name, group = override.group)
+                turn.soundEffect -> null
+                else -> matchRule(preceding, following)
+            }
             val named = if (turn.locked || explicit != null || kind == DialogueKind.Crowd || turn.soundEffect) null
                 else matchSpeaker(prefix, suffix) ?: matchVocalCue(prefix, suffix, participants)
+                    ?: if (next?.line == turn.line && DialogueCues.linksHalves(turn.text, right)) {
+                        matchSpeaker(right.trim(), "")
+                    } else null
             val decision = when {
                 turn.locked -> SpeakerDecision()
                 explicit != null -> explicit
                 turn.soundEffect -> SpeakerDecision()
                 named != null -> named
-                continues -> SpeakerDecision(previousDecision?.speaker, continuation = true)
+                continues -> SpeakerDecision(previousDecision?.speaker, continuation = true, group = previousDecision?.group)
+                participants.size == 1 && last != null && prev != null && turn.line == prev.line + 1 &&
+                    before.isBlank() && following.isBlank() && DialogueCues.isMonologue(prev.text) &&
+                    DialogueCues.isMonologue(turn.text) -> SpeakerDecision(last, continuation = true)
                 participants.size == 2 && older != null && older != last &&
                     guesses < 2 && before.isBlank() &&
                     turn.text.length <= 48 && following.isBlank() ->
@@ -213,7 +229,7 @@ internal class DialogueAttribution(
         val scores = mutableMapOf<String, Pair<Int, String>>()
         for (context in listOf(prefix, suffix)) {
             if (context.isBlank()) continue
-            val verb = speech.find(context) ?: action.find(context)
+            val verb = thought.find(context) ?: speech.find(context) ?: action.find(context)
             if (verb == null && !context.contains('的') && !context.endsWith("：") && !context.endsWith(":")) continue
             val subject = context.substring(0, verb?.range?.first ?: context.length)
             for ((name, speaker) in names) {
@@ -249,8 +265,9 @@ internal data class SpeakerPreview(
     val ruleHits: Map<Int, Int>,
     val voiced: Int,
 ) {
-    val assigned = rows.count { it.second.speaker != null }
-    val coverage = if (rows.isEmpty()) 0 else assigned * 100 / rows.size
+    val assigned = rows.count { it.second.speaker != null || it.second.group != null }
+    val dialogueCount = rows.count { (turn, decision) -> !turn.soundEffect || decision.target != null }
+    val coverage = if (dialogueCount == 0) 0 else assigned * 100 / dialogueCount
 
     companion object {
         fun summarize(
