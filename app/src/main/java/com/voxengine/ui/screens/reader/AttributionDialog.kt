@@ -23,7 +23,7 @@ import com.voxengine.ui.screens.ReaderUiState
 import kotlinx.coroutines.*
 import kotlin.math.roundToInt
 
-private data class Estimate(val chapters: IntRange, val calls: Int, val chars: Long)
+private data class Estimate(val chapters: IntRange, val calls: Int, val chars: Long, val retryUnassigned: Boolean)
 
 @Composable
 internal fun AttributionDialog(
@@ -84,7 +84,7 @@ internal fun AttributionDialog(
         job?.start()
     }
 
-    fun prepare(indices: IntRange) = launchTask {
+    fun prepare(indices: IntRange, retryUnassigned: Boolean = false) = launchTask {
         if (roster.profile.characters.isEmpty() && roster.groups.isEmpty()) {
             throw AttributionFailure("请先添加角色或配置群演音色")
         }
@@ -93,15 +93,20 @@ internal fun AttributionDialog(
         var calls = 0
         for (i in indices) {
             message = "估算中 ${i - indices.first + 1}/${indices.count()}"
-            val prompts = withContext(Dispatchers.Default) { service.plan(i, chapters[i].content) }
+            val prompts = withContext(Dispatchers.Default) { service.plan(i, chapters[i].content, retryUnassigned) }
             calls += prompts.size
             chars += prompts.sumOf { it.chars.toLong() }
         }
-        message = if (calls == 0) "已缓存或没有待归属的对白" else ""
-        if (calls > 0) estimate = Estimate(indices, calls, chars)
+        message = when {
+            calls > 0 -> ""
+            retryUnassigned -> "本章没有需要补跑的对白"
+            else -> "已缓存或没有待归属的对白"
+        }
+        if (calls > 0) estimate = Estimate(indices, calls, chars, retryUnassigned)
     }
 
-    fun runBatch(indices: IntRange) = launchTask {
+    fun runBatch(plan: Estimate) = launchTask {
+        val indices = plan.chapters
         val key = withContext(Dispatchers.IO) {
             runCatching { settings.attributionKey(saved) }.getOrNull()
         } ?: throw AttributionFailure("请重新保存 AI API Key")
@@ -112,7 +117,9 @@ internal fun AttributionDialog(
             message = "归属中 ${i - indices.first + 1}/${indices.count()} · 已请求 $requests 次 · 失败 $failures 章"
             try {
                 requests += withContext(Dispatchers.IO) {
-                    service.run(i, chapters[i].content) { prompt -> AttributionClient.assign(saved, key, prompt) }
+                    service.run(i, chapters[i].content, plan.retryUnassigned) { prompt ->
+                        AttributionClient.assign(saved, key, prompt)
+                    }
                 }
                 if (i == chapter) revision++
             } catch (e: AttributionFailure) {
@@ -161,8 +168,11 @@ internal fun AttributionDialog(
                         TextButton({ chapter++ }, enabled = chapter < chapters.lastIndex && !busy) { Text("下章") }
                     }
                     if (saved.enabled) {
+                        val cached = review?.assignments?.ai != null
                         Row {
-                            TextButton({ prepare(chapter..chapter) }, enabled = !busy) { Text("本章 AI 归属") }
+                            TextButton({ prepare(chapter..chapter, retryUnassigned = cached) }, enabled = !busy) {
+                                Text(if (cached) "补跑本章未识别" else "本章 AI 归属")
+                            }
                             TextButton({ prepare(chapters.indices) }, enabled = !busy) { Text("全书批量") }
                         }
                     } else Text("可在设置中开启 AI 角色归属。")
@@ -171,7 +181,9 @@ internal fun AttributionDialog(
                     val data = review
                     if (data != null) {
                         val manual = data.assignments.manual
-                        val assigned = data.assignments.predicted.keys.count { it !in manual }
+                        val assigned = data.preview.rows.count { (turn, _) ->
+                            turn.ordinal !in manual && turn.ordinal in data.assignments.predicted
+                        }
                         val total = data.preview.dialogueCount
                         TextButton({ expanded = !expanded }) {
                             Text("AI 归属 $assigned/$total · 人工 ${manual.size} · ${if (expanded) "收起" else "展开"}")
@@ -198,6 +210,23 @@ internal fun AttributionDialog(
                 }
                 val data = review
                 if (expanded && data != null) {
+                    if (data.proposals.isNotEmpty()) item {
+                        Text("创建后，本书缓存中达到置信度的同名建议会一起生效，手动标注优先。", style = MaterialTheme.typography.bodySmall)
+                    }
+                    items(data.proposals) { proposal ->
+                        val suggestion = proposal.suggestion
+                        val voice = suggestion.voice(roster.profile) ?: state.selectedVoiceId
+                        val display = state.voices.find { it.id == voice }?.name ?: voice
+                        Text("建议新增角色：${suggestion.label}（本章 ${proposal.count} 处）")
+                        TextButton(enabled = !busy, onClick = {
+                            launchTask {
+                                service.confirmSuggestion(data, proposal.turn, state.selectedVoiceId) { updated ->
+                                    saveProfile(book, roster.profile, updated)
+                                }
+                                message = "已创建 ${suggestion.name} · $display，已应用本书同名建议"
+                            }
+                        }) { Text("创建并绑定 $display") }
+                    }
                     itemsIndexed(data.preview.rows) { i, (turn, decision) ->
                         val ai = data.assignments.ai?.get(turn.ordinal)
                         val manual = turn.ordinal in data.assignments.manual
@@ -221,17 +250,7 @@ internal fun AttributionDialog(
                             Text("→ $label · $source", color = MaterialTheme.colorScheme.primary)
                         }
                         if (!manual) ai?.suggestion?.let { suggestion ->
-                            val voice = suggestion.voice(roster.profile) ?: state.selectedVoiceId
-                            val display = state.voices.find { it.id == voice }?.name ?: voice
-                            Text("建议新增角色：${suggestion.label}（${(ai.confidence * 100).roundToInt()}%）")
-                            TextButton(enabled = !busy, onClick = {
-                                launchTask {
-                                    service.confirmSuggestion(data, i, state.selectedVoiceId) { updated ->
-                                        saveProfile(book, roster.profile, updated)
-                                    }
-                                    message = "已创建 ${suggestion.name} · $display"
-                                }
-                            }) { Text("创建并绑定 $display") }
+                            Text("待确认：${suggestion.name}（${(ai.confidence * 100).roundToInt()}%）", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -286,9 +305,9 @@ internal fun AttributionDialog(
     estimate?.let { plan ->
         AlertDialog(
             onDismissRequest = { estimate = null },
-            title = { Text("确认 AI 归属") },
+            title = { Text(if (plan.retryUnassigned) "补跑本章未识别对白" else "确认 AI 归属") },
             text = { Text("预计发送 ${plan.chars} 个字符，约 ${plan.chars / 2}–${plan.chars} 个输入 token，分 ${plan.calls} 次请求。实际费用按接口计费。\n${saved.baseUrl}\n${saved.model}") },
-            confirmButton = { TextButton({ estimate = null; runBatch(plan.chapters) }) { Text("发送并归属") } },
+            confirmButton = { TextButton({ estimate = null; runBatch(plan) }) { Text("发送并归属") } },
             dismissButton = { TextButton({ estimate = null }) { Text("取消") } },
         )
     }

@@ -41,9 +41,11 @@ interface AttributionDao {
 
     /** Confirming the model's own suggestion keeps the other predictions for this book usable. */
     @Transaction
-    suspend fun confirmSuggestion(correction: SpeakerCorrection, oldConfig: String, newConfig: String) {
+    suspend fun confirmSuggestion(correction: SpeakerCorrection, oldConfig: String, legacyConfig: String, newConfig: String) {
         correct(correction)
+        // A chapter retried with newer instructions wins conflicts with an older copy.
         moveSuggestedRoster(correction.bookUri, oldConfig, newConfig)
+        moveSuggestedRoster(correction.bookUri, legacyConfig, newConfig)
     }
 
     @Query("DELETE FROM ai_chapters WHERE bookUri = :book")

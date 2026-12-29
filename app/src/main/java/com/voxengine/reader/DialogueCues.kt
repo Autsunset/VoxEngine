@@ -7,7 +7,11 @@ internal object DialogueCues {
     )
     private val title = Regex("""(?:第[零一二三四五六七八九十百千\d]+[章节回].*|.{1,10}(?:之位|灵位|牌位|神位|墓碑|之墓|仙帝|尊者|天尊|仙尊|神君|真君|大帝|心法|剑谱|剑诀|仙令))""")
     private val namedBefore = Regex("""(?:名为|名叫|题为|称为|所谓|书名|曲名|牌匾|牌位|标题|刻着|刻有|写着|写有|题写|题字|唤作|号称|这首|那首|一曲)[：:\s]*$""")
-    private val namedAfter = Regex("""^(?:[这那一二三四五六七八九十两几数个]+[字词]|一[书曲文]|这个(?:名字|称号)|的(?:名字|称号|含义|牌位)|为名)""")
+    private val namedAfter = Regex("""^(?:[这那一二三四五六七八九十两几数个]+[字词]|一[书曲文]|(?:这[种个一]|的)(?:名字|称号|含义|牌位|说法|字样|用法)|为名)""")
+    private val inscription = Regex("""(?:牌位|灵位|神位|匾额|牌匾|碑文|墓碑|石碑|铭牌|招牌|标牌|告示牌|纪念碑|墓志铭)""")
+    private val inscriptionIntro = Regex("""(?:上|中|正面|背面|正中)?(?:的|[刻写题][着有]?)?(?:文字|字样|字迹)?[：:。.\s]*""")
+    private val reading = Regex("""(?:默念|默读|念着|读着|读到|念道|读道|看清)[，,：:\s]*$""")
+    private val inscriptionText = Regex("""(?:[\p{L}\p{N}· -]{11,80}|[\p{L}\p{N}·]{1,16}(?:[，,、][\p{L}\p{N}·]{1,16}){2,12})""")
     private val speechCue = Regex("""(?:说|道|问|答|喊|叫|喝|想|念|开口|嘀咕|低语|思忖|琢磨)[，,：:\s]*$""")
     private val postCue = Regex("""^[^，。！？“”「」『』]{0,14}(?:说|道|问|答|喊|叫|开口|心想|暗想|思忖)""")
     private val term = Regex("""(?:[江池潭海湖溪井泉河山雨露清污]水|.{0,3}(?:剑法|功法|灵气|真气|符箓|法诀|灵石|丹药|仙草|秘境))""")
@@ -33,21 +37,54 @@ internal object DialogueCues {
         val lead = before.ifEmpty { previousLine.orEmpty().takeLast(32) }
         val tail = after.ifEmpty { nextLine.orEmpty().take(32) }
         if (namedBefore.containsMatchIn(lead) || namedAfter.containsMatchIn(after)) return true
-        if (speechCue.containsMatchIn(lead) || postCue.containsMatchIn(tail)) return false
         val body = inner(line.substring(start, end))
+        // Require nearby written matter for long titles or lists. An ordinary spoken sentence
+        // near a sign, especially a short reply or a greeting, still belongs to the dialogue.
+        if (inscriptionText.matches(body) && !postCue.containsMatchIn(after)) {
+            val anchor = inscription.findAll(lead).lastOrNull()
+            if (anchor != null && inscriptionIntro.matches(lead.substring(anchor.range.last + 1))) return true
+            if (reading.containsMatchIn(lead) &&
+                (anchor != null || inscription.containsMatchIn(previousLine.orEmpty().takeLast(48)))) return true
+        }
+        if (speechCue.containsMatchIn(lead) || postCue.containsMatchIn(tail)) return false
         if (title.matches(body.trimEnd('？', '?'))) return true
-        if (body.length !in 2..5 || body.any { it !in '\u4e00'..'\u9fff' } || reply.matches(body) ||
+        if (body.length !in 2..12 || body.any { it !in '\u4e00'..'\u9fff' } || reply.matches(body) ||
             leadIn.matches(body) || isSound(quote = body)) return false
+        if (before.isNotEmpty() && after.isNotEmpty() && before.last() in '\u4e00'..'\u9fff' &&
+            after.first() in '\u4e00'..'\u9fff') return true
+        if (body.length > 5) return false
         // Length alone cannot distinguish a term from a short reply or a call for help.
         if (term.matches(body)) return true
         if (before.endsWith('》') || before.endsWith('】') || after.startsWith('《') || after.startsWith('【')) return true
         if (before.lastOrNull() in closing || after.firstOrNull() in opening) return false
-        return before.endsWith('的') || after.startsWith('的') ||
-            (before.lastOrNull()?.isLetterOrDigit() == true && after.firstOrNull()?.isLetterOrDigit() == true)
+        return before.endsWith('的') || after.startsWith('的')
     }
 
     private val closing = setOf('”', '’', '」', '』', '"', '\'')
     private val opening = setOf('“', '‘', '「', '『', '"', '\'')
+
+    // Only use structural cues for a new identity. A book's own names and aliases take priority.
+    enum class Description { Individual, Collective }
+
+    private const val CLASSIFIER = """(?:(?:这|那|另(?:外)?|某)?[一二三四五六七八九十百千万两几数\d]{1,6}|这|那|另|某|各|诸|众)[位名个]"""
+    val classifierBeforeName = Regex(CLASSIFIER + "$")
+    private val leadingClassifier = Regex("^" + CLASSIFIER)
+    private val singlePerson = Regex("""(?:另(?:外)?|这|那|某)?[一1]?[位名个]""")
+    private val collective = Regex("""^(?:[某这那有]些|[一这那][群众批队帮]|若干|诸多|众多|众人|群杂|大家)|们$""")
+    private val rankAndOccupation = Regex(
+        """[\u4e00-\u9fff\d]{1,8}(?:境界?|阶|级|品|段|等|届)[\u4e00-\u9fff]{0,5}(?:长老|弟子|师|官|员|生|士|兵|将|长|工|者)"""
+    )
+
+    fun describeSpeaker(name: String): Description? {
+        if (collective.containsMatchIn(name)) return Description.Collective
+        val quantity = leadingClassifier.find(name)?.value
+        if (quantity != null) {
+            return if (singlePerson.matches(quantity)) Description.Individual else Description.Collective
+        }
+        if (name == "路人" || name.startsWith("某") || name.startsWith("不知名的") ||
+            rankAndOccupation.matches(name)) return Description.Individual
+        return null
+    }
 
     fun isThought(quote: String): Boolean = thoughtText.containsMatchIn(inner(quote))
 

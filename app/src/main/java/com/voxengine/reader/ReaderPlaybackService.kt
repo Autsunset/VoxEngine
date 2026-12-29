@@ -248,17 +248,18 @@ class ReaderPlaybackService : Service() {
             if (!playbackState.cacheOnly && playbackState.stopAfterChapters > 0 && completedChapters >= playbackState.stopAfterChapters) break
             val chapter = chapters[chapterIndex]
             val allChunks = withContext(Dispatchers.Default) {
-                val speakers = if (roster == null) emptyMap() else try {
+                val assignments = if (roster == null) null else try {
                     ChapterAttribution(db.attributionDao(), playbackState.uri, roster, settings.attribution.first())
-                        .load(chapterIndex, contentHash(chapter.content)).speakers
+                        .load(chapterIndex, contentHash(chapter.content))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    emptyMap()
+                    null
                 }
                 ReaderSpeechPlanner.build(
                     chapter.content, playbackState.roleEnabled, playbackState.roleProfile,
-                    playbackState.synthesisOptions, roster?.metadata.orEmpty(), speakers,
+                    playbackState.synthesisOptions, roster?.metadata.orEmpty(),
+                    assignments?.speakers.orEmpty(), assignments?.manual.orEmpty().keys,
                 )
             }
             val offset = if (chapterIndex == firstChapter) startOffset else 0

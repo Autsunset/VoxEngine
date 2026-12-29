@@ -72,13 +72,17 @@ internal class DialogueAttribution(
     )
     private val thought = DialogueCues.thoughtCue
     private val action = Regex("""(?:苦笑|点头|摇头|叹气|皱眉)[：:]$""")
-    private val listener = Regex("""(?:对着?|向着?|朝着?|听到|听见|看着|望着|盯着|冲着?|跟|给)\s*$""")
+    private val listenerCue = """(?:对(?!面)着?|向着?|朝着?|听到|听见|看着|望着|盯着|冲着?|跟|给)"""
+    private val listener = Regex("""$listenerCue\s*$""")
     private val voice = Regex("""^的.{0,8}(?:声音|嗓音|声线).{0,16}(?:传来|响起|响了起来)""")
     private val crowd = Regex(
         """(?:异口同声|齐声|同声|同时说道|(?:^|[，,、\s])(?:众人|大家|众弟子|众修士|人群)(?:一齐|纷纷|一起|都|大声)?(?:说|答|问|叫|道|喊|喝|应|回应|高呼))"""
     )
     private val scene = Regex("""(?:转眼间|与此同时|另一边|次日|翌日|数日后|场景切换|第.{1,8}[章节回]|[*#—-]{3,})""")
     private val introductions = setOf("这时", "此时", "只听", "只见", "忽然", "随后")
+    private val describedListenerOrTopic = Regex(
+        """(?:$listenerCue|关于|谈到|谈起|讲到|说起|说到|提到|提及|问起|论及|至于|看向|望向|指着)[^，,、。！？]{0,12}$"""
+    )
     private val closing = "”’」』\""
     private val opening = "“‘「『\""
     private val punctuation = "。！？!?；;\n"
@@ -229,17 +233,24 @@ internal class DialogueAttribution(
         val scores = mutableMapOf<String, Pair<Int, String>>()
         for (context in listOf(prefix, suffix)) {
             if (context.isBlank()) continue
-            val verb = thought.find(context) ?: speech.find(context) ?: action.find(context)
+            val thoughtVerb = thought.find(context)
+            val speechVerb = speech.find(context)
+            val verb = thoughtVerb ?: speechVerb ?: action.find(context)
             if (verb == null && !context.contains('的') && !context.endsWith("：") && !context.endsWith(":")) continue
             val subject = context.substring(0, verb?.range?.first ?: context.length)
             for ((name, speaker) in names) {
                 val index = subject.lastIndexOf(name)
                 if (index < 0) continue
                 val lead = subject.substring(0, index).trimEnd()
-                if (listener.containsMatchIn(lead)) continue
-                if (subject.getOrNull(index - 1)?.isLetterOrDigit() == true &&
-                    lead !in introductions) continue
                 val tail = subject.substring(index + name.length).trim()
+                val classifier = DialogueCues.classifierBeforeName.find(lead)
+                if (classifier != null) {
+                    // A classifier is a boundary only when this subject directly governs speech.
+                    val before = lead.take(classifier.range.first).trimEnd()
+                    if (tail.isNotEmpty() || speechVerb == null || thoughtVerb != null ||
+                        describedListenerOrTopic.containsMatchIn(before)) continue
+                } else if (listener.containsMatchIn(lead) ||
+                    (subject.getOrNull(index - 1)?.isLetterOrDigit() == true && lead !in introductions)) continue
                 val score = when {
                     voice.containsMatchIn(tail) -> 90
                     tail.startsWith("的话") || tail.startsWith("的回答") -> continue

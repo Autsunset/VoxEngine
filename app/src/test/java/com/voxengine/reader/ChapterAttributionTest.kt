@@ -322,6 +322,151 @@ class ChapterAttributionTest {
         assertEquals(setOf(1), book().plan(1, text).single().turns)
     }
 
+    @Test fun confirmingOnceBindsQualifiedMatchesAcrossTheBookAndLeavesManualChoicesAlone() = runTest {
+        val chapter = service(cast = AttributionRoster(withExtras, voices))
+        val source = "“头一句。”\n“跟着我。”\n“在这里。”\n“这边走。”"
+        val suggestion = SpeakerSuggestion("三长老", "male", "middle")
+        chapter.run(0, source) {
+            mapOf(
+                0 to AiSpeaker(null, 0.75, suggestion = suggestion),
+                1 to AiSpeaker(null, 0.80, suggestion = suggestion),
+                2 to AiSpeaker(null, 0.85, suggestion = suggestion),
+                3 to AiSpeaker(null, 0.72, suggestion = SpeakerSuggestion("四长老")),
+            )
+        }
+        chapter.run(1, source) {
+            mapOf(
+                0 to AiSpeaker(null, 0.68, suggestion = suggestion),
+                1 to AiSpeaker(null, 0.56, suggestion = suggestion),
+                2 to AiSpeaker(null, 0.97, suggestion = suggestion),
+                3 to AiSpeaker(null, 0.96, suggestion = suggestion),
+            )
+        }
+        val second = chapter.review(1, source)
+        chapter.correct(second, 2, "甲")
+        chapter.correct(second, 3, null, extra.id)
+        var changed = withExtras
+        val review = chapter.review(0, source)
+        val proposal = review.proposals.single { it.suggestion.name == "三长老" }
+        assertEquals(2, review.proposals.size)
+        assertEquals(3, proposal.count)
+        assertEquals(2, proposal.turn)
+        chapter.confirmSuggestion(review, proposal.turn, "默认") { changed = it; true }
+        val updated = service(cast = AttributionRoster(changed, voices))
+        val first = updated.review(0, source)
+        assertEquals(listOf("三长老", "三长老", "三长老"), first.preview.rows.take(3).map { it.second.speaker })
+        assertEquals(setOf(2), first.assignments.manual.keys)
+        assertEquals("四长老", first.assignments.ai?.get(3)?.suggestion?.name)
+        val next = updated.review(1, source)
+        assertEquals("三长老", next.assignments.speakers[0]?.name)
+        assertNull(next.assignments.speakers[1])
+        assertEquals("甲", next.assignments.speakers[2]?.name)
+        assertEquals(extra.id, next.assignments.speakers[3]?.group)
+        assertTrue(updated.plan(1, source).isEmpty())
+        val spoken = ReaderSpeechPlanner.build(source, true, changed, ReaderSynthesisOptions(), overrides = first.assignments.speakers)
+        assertTrue(spoken.take(3).all { changed.voiceFor(it.speech, "默认") == "白桦" })
+        val off = service(config.copy(enabled = false), cast = AttributionRoster(changed, voices))
+        assertEquals(setOf(2), off.review(0, source).assignments.speakers.keys)
+    }
+
+    @Test fun genericTitlesCannotBecomeCharactersOrRescueLowConfidenceGuesses() = runTest {
+        val chapter = service(cast = AttributionRoster(withExtras, voices))
+        val source = List(9) { "“进来吧。”" }.joinToString("\n")
+        val names = listOf("各位魂明境长老", "一位魂明境长老", "七位魂明境长老", "魂明境长老", "宋师叔", "楠香", "三长老", "一名弟子", "某些考生")
+        fun answers() = names.mapIndexed { i, name ->
+            i to AiSpeaker(null, if (i == 7) 0.52 else 0.87, suggestion = SpeakerSuggestion(name, "male", "middle"))
+        }.toMap()
+        chapter.run(0, source) { answers() }
+        val result = chapter.review(0, source).assignments.ai!!
+        assertEquals(listOf("宋师叔", "楠香", "三长老"), result.values.mapNotNull { it.suggestion?.name })
+        assertEquals(RoleGroup.CROWD, result[0]?.group)
+        assertEquals(extra.id, result[1]?.group)
+        assertEquals(RoleGroup.CROWD, result[2]?.group)
+        assertEquals(extra.id, result[3]?.group)
+        assertNull(result[7])
+        assertEquals(RoleGroup.CROWD, result[8]?.group)
+        val disabledGroups = service()
+        disabledGroups.run(0, source) { answers() }
+        assertEquals(setOf(4, 5, 6), disabledGroups.review(0, source).assignments.ai!!.keys)
+    }
+
+    @Test fun version1229SuggestionsRecoverOnUpgradeEvenAfterAcceptance() = runTest {
+        val original = AttributionRoster(withExtras, voices)
+        val source = "“准备进站。”\n“请往这边走。”"
+        val suggestion = SpeakerSuggestion("林站长", "male", "middle")
+        val result = AiSpeaker(null, 0.93, suggestion = suggestion)
+        val legacy = original.cacheKey(config, AttributionPrompt.legacyInstructions)
+        val existing = original.withSuggestedCharacter(suggestion.name, "白桦")
+        assertNotEquals(legacy, original.cacheKey(config))
+        val raw = AttributionJson.encode(mapOf(0 to result, 1 to result))
+        for (i in 0..1) dao.save(AiChapter("book", i, contentHash(source), legacy, raw))
+        val chapter = service(cast = original)
+        assertTrue(chapter.plan(0, source).isEmpty())
+        chapter.confirmSuggestion(chapter.review(0, source), 0, "默认") { it == existing.profile }
+        val updated = service(cast = existing)
+        assertEquals(suggestion.name, updated.review(1, source).preview.rows[1].second.speaker)
+        // The previous release had already moved this cache row but had hidden its matching newName.
+        dao.save(AiChapter("other", 0, contentHash(source), existing.cacheKey(config, AttributionPrompt.legacyInstructions), raw))
+        val other = service(book = "other", cast = existing)
+        assertEquals(2, other.review(0, source).assignments.predicted.size)
+        assertTrue(other.plan(0, source, retryUnassigned = true).isEmpty())
+        assertNull(service(book = "different", cast = existing).review(0, source).assignments.ai)
+    }
+
+    @Test fun retryOnlySendsUnresolvedTurnsAndKeepsThePreviousResultOnFailure() = runTest {
+        val options = config.copy(onlyUnknown = false)
+        val cast = AttributionRoster(withExtras, voices)
+        val chapter = service(options, cast = cast)
+        val source = listOf(
+            "“天亮了。”", "“出门吧。”", "“多少钱？”", "“进站。”", "“嗯。”",
+            "门外：“收到。”", "“铮！”", "他看见牌位。", "“高天上圣大慈仁者明光大天尊玄穹高启明仙帝”", "“还有票吗？”",
+        ).joinToString("\n")
+        val hash = contentHash(source)
+        val original = mapOf(
+            0 to AiSpeaker("甲", 0.91), 1 to AiSpeaker(null, 0.6, group = extra.id),
+            2 to AiSpeaker(null, 0.8, suggestion = SpeakerSuggestion("张会计")),
+            3 to AiSpeaker("乙", 0.49), 7 to AiSpeaker("乙", 0.9),
+        )
+        dao.save(AiChapter("book", 0, hash, cast.cacheKey(options, AttributionPrompt.legacyInstructions), AttributionJson.encode(original)))
+        val review = chapter.review(0, source)
+        assertFalse(review.preview.rows.any { it.first.ordinal == 7 })
+        chapter.correct(review, 4, "乙")
+        assertTrue(chapter.plan(0, source).isEmpty())
+        assertEquals(setOf(3, 8), chapter.plan(0, source, retryUnassigned = true).single().turns)
+        assertTrue(runCatching {
+            chapter.run(0, source, retryUnassigned = true) { throw CancellationException() }
+        }.exceptionOrNull() is CancellationException)
+        assertEquals(1, dao.cache.size)
+        assertEquals(1, chapter.run(0, source, retryUnassigned = true) {
+            assertEquals(setOf(3, 8), it.turns)
+            mapOf(0 to AiSpeaker("乙", 0.95), 3 to AiSpeaker("乙", 0.72), 8 to AiSpeaker(null, 0.64, group = extra.id))
+        })
+        val done = chapter.review(0, source)
+        assertEquals("甲", done.assignments.speakers[0]?.name)
+        assertEquals(extra.id, done.assignments.speakers[1]?.group)
+        assertEquals("张会计", done.proposals.single().suggestion.name)
+        assertEquals("乙", done.assignments.manual[4]?.name)
+        assertEquals(extra.id, done.assignments.speakers[8]?.group)
+        assertTrue(chapter.plan(0, source, retryUnassigned = true).isEmpty())
+        assertEquals(0, service(options.copy(enabled = false), cast = cast).run(0, source, true) { error("disabled") })
+    }
+
+    @Test fun theSameLabelCanBeANamedRoleAGroupTagOrAProposalInDifferentBooks() = runTest {
+        val tag = "调度员"
+        val named = profile.copy(characters = mapOf(tag to RoleVoiceStyle("苏打")))
+        val grouped = profile.withGroup(extra.copy(tags = listOf(tag)))
+        val input = "“请核对班次。”"
+        val raw = AiSpeaker(null, 0.91, suggestion = SpeakerSuggestion(tag))
+        suspend fun resolve(book: String, roles: RoleProfile): AiSpeaker {
+            val chapter = service(book = book, cast = AttributionRoster(roles, voices))
+            chapter.run(0, input) { mapOf(0 to raw) }
+            return chapter.review(0, input).assignments.ai!!.getValue(0)
+        }
+        assertEquals(tag, resolve("first", named).name)
+        assertEquals(extra.id, resolve("second", grouped).group)
+        assertEquals(tag, resolve("third", profile).suggestion?.name)
+    }
+
     @Test fun existingAliasesDoNotCreateDuplicateRolesAndContextSpansShortParagraphs() = runTest {
         val chapter = service()
         val source = "把信交给掌柜。\n屋外雨停了。\n“原来如此。”\n那人回头。\n风吹起了门帘。"

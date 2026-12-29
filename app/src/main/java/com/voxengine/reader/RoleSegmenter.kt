@@ -36,6 +36,7 @@ object RoleSegmenter {
         onDecision: ((DialogueTurn, SpeakerDecision) -> Unit)? = null,
         voices: Map<String, com.voxengine.engine.VoiceInfo> = emptyMap(),
         overrides: Map<Int, SpeakerTarget> = emptyMap(),
+        manualTurns: Set<Int> = overrides.keys,
     ): List<List<RoleSegment>> {
         val rules = matchRules.mapIndexedNotNull { i, rule ->
             if (!rule.enabled || rule.character !in configuredNames) return@mapIndexedNotNull null
@@ -65,7 +66,7 @@ object RoleSegmenter {
                         val reference = close == null && (text.first() in "《【" ||
                             (text.first() in OPEN_QUOTES && text.last() in CLOSE_QUOTES &&
                                 DialogueCues.isReference(line, start, end, lines.getOrNull(index - 1), lines.getOrNull(index + 1))))
-                        if (reference && id !in overrides) {
+                        if (reference && id !in manualTurns) {
                             add(RoleSegment(SpeechRole.NARRATION, null, text))
                             return
                         }
