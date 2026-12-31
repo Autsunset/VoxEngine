@@ -75,6 +75,9 @@ fun AboutScreen(navController: NavController = rememberNavController()) {
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(Modifier.height(8.dp))
+                TextButton(onClick = { showAppUpdate(context) }) {
+                    Text("检查更新")
+                }
                 TextButton(onClick = { openUrl("https://github.com/Autsunset/VoxEngine") }) {
                     Text("GitHub 项目页")
                 }
